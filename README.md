@@ -11,7 +11,7 @@
 [![Version 0.1.1](https://img.shields.io/badge/Version-0.1.1-4a7a5f?style=flat-square)](https://github.com/kenesuino/Ports)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-kenesuino%2FPorts-24292f?style=flat-square&logo=github)](https://github.com/kenesuino/Ports)
 
-*100% pure Rust (`eframe` / `egui` + `portable-pty` + `vt100` + `windows-sys`) — zero WebView, zero Electron.*
+
 
 </div>
 
