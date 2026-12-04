@@ -1,6 +1,6 @@
 [package]
 name = "ports-rust"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "100% pure Rust Windows desktop terminal manager with remembered workspace navigation, ConPTY sessions, and descendant-aware localhost port control"
 
@@ -24,9 +24,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_System_LibraryLoader",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
+    "Win32_Networking_WinHttp",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

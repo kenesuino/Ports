@@ -194,6 +194,7 @@ pub enum StatusBarAction {
     OpenShortcuts,
     OpenPrefs,
     OpenAbout,
+    OpenUpdateModal,
     OpenRepo,
 }
 

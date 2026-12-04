@@ -165,6 +165,11 @@ pub struct Config {
     pub theme_mode: String,
     pub auto_probe_managed: bool,
     pub max_split_panes: u8,
+    pub close_to_tray: bool,
+    pub launch_at_startup: bool,
+    pub start_in_background: bool,
+    pub auto_check_updates: bool,
+    pub skipped_update_version: String,
     pub warning: String,
     pub last_error: String,
     pub read_only: bool,
@@ -205,6 +210,11 @@ impl Default for Config {
             theme_mode: "material_black".to_owned(),
             auto_probe_managed: false,
             max_split_panes: 4,
+            close_to_tray: true,
+            launch_at_startup: false,
+            start_in_background: true,
+            auto_check_updates: true,
+            skipped_update_version: String::new(),
             warning: String::new(),
             last_error: String::new(),
             read_only: false,
@@ -541,6 +551,21 @@ fn try_load(path: &Path) -> Result<Config, String> {
     if let Some(val) = obj.get("auto_probe_managed").and_then(|v| v.as_bool()) {
         cfg.auto_probe_managed = val;
     }
+    if let Some(val) = obj.get("close_to_tray").and_then(|v| v.as_bool()) {
+        cfg.close_to_tray = val;
+    }
+    if let Some(val) = obj.get("launch_at_startup").and_then(|v| v.as_bool()) {
+        cfg.launch_at_startup = val;
+    }
+    if let Some(val) = obj.get("start_in_background").and_then(|v| v.as_bool()) {
+        cfg.start_in_background = val;
+    }
+    if let Some(val) = obj.get("auto_check_updates").and_then(|v| v.as_bool()) {
+        cfg.auto_check_updates = val;
+    }
+    if let Some(val) = obj.get("skipped_update_version").and_then(|v| v.as_str()) {
+        cfg.skipped_update_version = validate_text(val, 64)?;
+    }
 
     if let Some(val) = obj.get("reduced_motion") {
         let motion = val
@@ -587,6 +612,11 @@ struct SerializedConfig<'a> {
     theme_mode: &'a str,
     auto_probe_managed: bool,
     max_split_panes: u8,
+    close_to_tray: bool,
+    launch_at_startup: bool,
+    start_in_background: bool,
+    auto_check_updates: bool,
+    skipped_update_version: &'a str,
     saved_sessions: &'a [SavedSession],
     profiles: &'a [WorkspaceProfile],
 }
@@ -634,6 +664,11 @@ pub fn save_to(config: &mut Config, path: &Path) -> bool {
         theme_mode: &config.theme_mode,
         auto_probe_managed: config.auto_probe_managed,
         max_split_panes: config.max_split_panes.clamp(2, 4),
+        close_to_tray: config.close_to_tray,
+        launch_at_startup: config.launch_at_startup,
+        start_in_background: config.start_in_background,
+        auto_check_updates: config.auto_check_updates,
+        skipped_update_version: &config.skipped_update_version,
         saved_sessions: &config.saved_sessions,
         profiles: &config.profiles,
     };
@@ -740,6 +775,11 @@ mod tests {
         cfg.auto_probe_managed = true;
         cfg.left_sidebar_visible = false;
         cfg.max_split_panes = 3;
+        cfg.close_to_tray = false;
+        cfg.launch_at_startup = true;
+        cfg.start_in_background = false;
+        cfg.auto_check_updates = false;
+        cfg.skipped_update_version = "0.2.0".into();
         cfg.set_label("global", 3000, "API");
         assert!(save_to(&mut cfg, &path));
 
@@ -752,6 +792,11 @@ mod tests {
         assert!(reloaded.auto_probe_managed);
         assert!(!reloaded.left_sidebar_visible);
         assert_eq!(reloaded.max_split_panes, 3);
+        assert!(!reloaded.close_to_tray);
+        assert!(reloaded.launch_at_startup);
+        assert!(!reloaded.start_in_background);
+        assert!(!reloaded.auto_check_updates);
+        assert_eq!(reloaded.skipped_update_version, "0.2.0");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -771,6 +816,11 @@ mod tests {
         assert!(!reloaded.auto_probe_managed);
         assert!(reloaded.left_sidebar_visible);
         assert_eq!(reloaded.max_split_panes, 4);
+        assert!(reloaded.close_to_tray);
+        assert!(!reloaded.launch_at_startup);
+        assert!(reloaded.start_in_background);
+        assert!(reloaded.auto_check_updates);
+        assert!(reloaded.skipped_update_version.is_empty());
         let _ = std::fs::remove_file(&path);
     }
 }

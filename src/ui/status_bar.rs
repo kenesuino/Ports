@@ -17,6 +17,7 @@ pub struct StatusBarView<'a> {
     pub sidebar_visible: bool,
     pub inspector_visible: bool,
     pub font_size: u16,
+    pub update_available: Option<&'a str>,
 }
 
 pub fn render_status_bar(
@@ -118,6 +119,18 @@ pub fn render_status_bar(
                 },
                 |ui| {
                     let action = &mut right_act;
+                    if let Some(new_ver) = view.update_available
+                        && update_pill(
+                            ui,
+                            p,
+                            Icon::Download,
+                            &format!("Update v{new_ver}"),
+                            "New Ports release available — click to view details & install",
+                        )
+                        .clicked()
+                    {
+                        *action = Some(StatusBarAction::OpenUpdateModal);
+                    }
                     if clickable_segment(
                         ui,
                         p,
@@ -289,6 +302,47 @@ fn alert_pill(
                     palette.destructive_border
                 },
             ),
+            StrokeKind::Inside,
+        );
+        let ir = Rect::from_min_size(
+            Pos2::new(rect.left() + 6.0, rect.center().y - 6.0),
+            Vec2::splat(12.0),
+        );
+        paint_icon(ui.painter(), ir, icon, fg);
+        ui.painter().galley(
+            Pos2::new(ir.right() + 4.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
+
+fn update_pill(
+    ui: &mut egui::Ui,
+    palette: &ThemePalette,
+    icon: Icon,
+    text: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let font_id = FontId::proportional(11.0);
+    let fg = palette.accent;
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font_id, fg));
+    let width = 7.0 + 12.0 + 4.0 + galley.size().x + 7.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if response.hovered() {
+            palette.hover
+        } else {
+            palette.accent_bg
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0_f32, fg),
             StrokeKind::Inside,
         );
         let ir = Rect::from_min_size(

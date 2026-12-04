@@ -15,10 +15,12 @@ use crate::ui::{
     PendingKill, PendingReview, PendingStopWorkspace, PendingWorkspaceReview, ProfileDraft,
     REPO_LABEL, REPO_URL, TerminalDraft,
 };
+use crate::updater::{UpdateRelease, UpdateState};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontId, Key, LayerId, Order, Pos2, RichText, Sense,
     Stroke, StrokeKind, Vec2,
 };
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub struct ModalState<'a> {
@@ -35,6 +37,8 @@ pub struct ModalState<'a> {
     pub shortcuts_open: &'a mut bool,
     pub prefs_open: &'a mut bool,
     pub about_open: &'a mut bool,
+    pub update_modal_open: &'a mut bool,
+    pub update_state: &'a UpdateState,
     pub manage_profiles_open: &'a mut bool,
     pub profile_draft: &'a mut Option<ProfileDraft>,
     pub editing_label: &'a mut Option<(String, u16, String)>,
@@ -70,6 +74,18 @@ pub enum ModalCommand {
     UnpinWorkspace(String),
     OpenUrl(u16),
     OpenRepo,
+    CheckForUpdates,
+    DownloadUpdate(Box<UpdateRelease>),
+    CancelUpdateDownload,
+    InstallUpdateNow(PathBuf),
+    SkipUpdateVersion(String),
+    OpenReleaseUrl(String),
+    SetStartup {
+        enabled: bool,
+        start_in_background: bool,
+    },
+    HideToTray,
+    QuitApp,
     Toast(String),
 }
 
@@ -82,6 +98,7 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
     let any_dialog = *state.shortcuts_open
         || *state.prefs_open
         || *state.about_open
+        || *state.update_modal_open
         || *state.manage_profiles_open
         || state.profile_draft.is_some()
         || state.editing_label.is_some()
@@ -217,6 +234,24 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                             "About Ports (version & app details)".to_owned(),
                             "",
                             ModalCommand::OpenAbout,
+                        ),
+                        (
+                            Icon::Download,
+                            "Check for updates".to_owned(),
+                            "",
+                            ModalCommand::CheckForUpdates,
+                        ),
+                        (
+                            Icon::DockIn,
+                            "Hide to system tray (run in background)".to_owned(),
+                            "",
+                            ModalCommand::HideToTray,
+                        ),
+                        (
+                            Icon::Close,
+                            "Quit Ports (stop all terminals & exit)".to_owned(),
+                            "",
+                            ModalCommand::QuitApp,
                         ),
                         (
                             Icon::ExternalLink,
@@ -530,6 +565,146 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                 ui.add_space(SPACE_2);
                 ui.separator();
                 ui.label(
+                    RichText::new("BACKGROUND & STARTUP")
+                        .strong()
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(SPACE_1);
+                if ui
+                    .checkbox(
+                        &mut state.config.close_to_tray,
+                        "Keep running in background (system tray) when closed",
+                    )
+                    .changed()
+                {
+                    save(state.config);
+                }
+                let mut launch_startup = state.config.launch_at_startup;
+                if ui
+                    .checkbox(&mut launch_startup, "Launch Ports when Windows starts")
+                    .changed()
+                {
+                    cmds.push(ModalCommand::SetStartup {
+                        enabled: launch_startup,
+                        start_in_background: state.config.start_in_background,
+                    });
+                }
+                if state.config.launch_at_startup {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        let mut start_bg = state.config.start_in_background;
+                        if ui
+                            .checkbox(&mut start_bg, "Start hidden in system tray")
+                            .changed()
+                        {
+                            cmds.push(ModalCommand::SetStartup {
+                                enabled: true,
+                                start_in_background: start_bg,
+                            });
+                        }
+                    });
+                }
+
+                ui.add_space(SPACE_2);
+                ui.separator();
+                ui.label(
+                    RichText::new("UPDATES")
+                        .strong()
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(SPACE_1);
+                if ui
+                    .checkbox(
+                        &mut state.config.auto_check_updates,
+                        "Automatically check for updates on startup",
+                    )
+                    .changed()
+                {
+                    save(state.config);
+                }
+                ui.horizontal(|ui| {
+                    match state.update_state {
+                        UpdateState::Checking { .. } => {
+                            ui.label(
+                                RichText::new("Checking GitHub Releases…")
+                                    .size(11.5)
+                                    .color(p.text_muted),
+                            );
+                        }
+                        UpdateState::Available(rel) => {
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                &format!("Update to v{}", rel.version),
+                                ButtonStyle::Primary,
+                            )
+                            .clicked()
+                            {
+                                *state.update_modal_open = true;
+                            }
+                        }
+                        UpdateState::Downloading {
+                            downloaded, total, ..
+                        } => {
+                            let pct = if *total > 0 {
+                                (*downloaded as f64 / *total as f64 * 100.0).min(100.0)
+                            } else {
+                                0.0
+                            };
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                &format!("Downloading ({pct:.0}%)…"),
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                *state.update_modal_open = true;
+                            }
+                        }
+                        UpdateState::ReadyToInstall { release, .. } => {
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                &format!("Install v{} & Restart", release.version),
+                                ButtonStyle::Success,
+                            )
+                            .clicked()
+                            {
+                                *state.update_modal_open = true;
+                            }
+                        }
+                        _ => {
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                "Check for Updates",
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::CheckForUpdates);
+                            }
+                            if matches!(state.update_state, UpdateState::UpToDate { .. }) {
+                                ui.label(
+                                    RichText::new("Up to date")
+                                        .size(11.5)
+                                        .color(p.listening),
+                                );
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(SPACE_2);
+                ui.separator();
+                ui.label(
                     RichText::new("ABOUT & REPOSITORY")
                         .strong()
                         .size(11.0)
@@ -653,13 +828,18 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                 ui.add_space(SPACE_1);
 
                 ui.horizontal(|ui| {
-                    if action_button(ui, p, Icon::ExternalLink, REPO_URL, ButtonStyle::Primary)
-                        .on_hover_text("Open GitHub repository in browser")
+                    if action_button(ui, p, Icon::Download, "Check for Updates", ButtonStyle::Primary)
+                        .clicked()
+                    {
+                        cmds.push(ModalCommand::CheckForUpdates);
+                    }
+                    if action_button(ui, p, Icon::ExternalLink, "GitHub", ButtonStyle::Secondary)
+                        .on_hover_text(format!("Open {REPO_URL}"))
                         .clicked()
                     {
                         cmds.push(ModalCommand::OpenRepo);
                     }
-                    if action_button(ui, p, Icon::Copy, "Copy Link", ButtonStyle::Secondary)
+                    if action_button(ui, p, Icon::Copy, "Copy Link", ButtonStyle::Ghost)
                         .clicked()
                     {
                         ctx.copy_text(REPO_URL.to_owned());
@@ -668,6 +848,264 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                 });
             });
         *state.about_open = open;
+    }
+
+    // 3c. Auto-Update Modal
+    if *state.update_modal_open {
+        let mut open = *state.update_modal_open;
+        let mut close_update_modal = false;
+        if esc_available {
+            esc_available = false;
+            open = false;
+        }
+        egui::Window::new("Ports Update")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0)
+            .max_width(450.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(434.0);
+                let running_count = state
+                    .sessions
+                    .iter()
+                    .filter(|s| {
+                        !matches!(
+                            s.state,
+                            crate::session_manager::SessionState::Exited
+                                | crate::session_manager::SessionState::Failed
+                        )
+                    })
+                    .count();
+
+                match state.update_state {
+                    UpdateState::Idle => {
+                        ui.label(
+                            RichText::new(format!(
+                                "Current version: v{}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(12.5)
+                            .color(p.text),
+                        );
+                        ui.add_space(SPACE_2);
+                        if action_button(
+                            ui,
+                            p,
+                            Icon::Download,
+                            "Check for Updates",
+                            ButtonStyle::Primary,
+                        )
+                        .clicked()
+                        {
+                            cmds.push(ModalCommand::CheckForUpdates);
+                        }
+                    }
+                    UpdateState::Checking { .. } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Checking GitHub Releases for a newer version…")
+                                    .size(12.5)
+                                    .color(p.text_secondary),
+                            );
+                        });
+                    }
+                    UpdateState::UpToDate { .. } => {
+                        ui.horizontal(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon(ui.painter(), ir, Icon::CheckCircle, p.listening);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Ports v{} is up to date.",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .strong()
+                                .size(13.0)
+                                .color(p.text),
+                            );
+                        });
+                        ui.add_space(SPACE_2);
+                        if action_button(
+                            ui,
+                            p,
+                            Icon::Download,
+                            "Check Again",
+                            ButtonStyle::Secondary,
+                        )
+                        .clicked()
+                        {
+                            cmds.push(ModalCommand::CheckForUpdates);
+                        }
+                    }
+                    UpdateState::Available(release) => {
+                        render_release_header(ui, p, release);
+                        render_release_notes(ui, p, &release.release_notes);
+                        if running_count > 0 {
+                            ui.add_space(SPACE_1);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Note: Installing will close {running_count} active terminal session(s) and restart Ports."
+                                ))
+                                .size(11.5)
+                                .color(p.waiting),
+                            );
+                        }
+                        ui.add_space(SPACE_2);
+                        ui.horizontal(|ui| {
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                "Download & Install",
+                                ButtonStyle::Primary,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::DownloadUpdate(Box::new(release.clone())));
+                            }
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::ExternalLink,
+                                "Release Notes",
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::OpenReleaseUrl(release.html_url.clone()));
+                            }
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Close,
+                                "Skip Version",
+                                ButtonStyle::Ghost,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::SkipUpdateVersion(release.version.clone()));
+                                close_update_modal = true;
+                            }
+                        });
+                    }
+                    UpdateState::Downloading {
+                        release,
+                        downloaded,
+                        total,
+                    } => {
+                        render_release_header(ui, p, release);
+                        ui.add_space(SPACE_1);
+                        let frac = if *total > 0 {
+                            (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .show_percentage()
+                                .animate(true),
+                        );
+                        ui.add_space(SPACE_1);
+                        let dl_mb = *downloaded as f64 / (1024.0 * 1024.0);
+                        let tot_mb = *total as f64 / (1024.0 * 1024.0);
+                        let size_text = if *total > 0 {
+                            format!("Downloading {} ({dl_mb:.2} / {tot_mb:.2} MB)…", release.installer_name)
+                        } else {
+                            format!("Downloading {} ({dl_mb:.2} MB)…", release.installer_name)
+                        };
+                        ui.label(RichText::new(size_text).size(11.5).color(p.text_muted));
+                        ui.add_space(SPACE_2);
+                        if action_button(ui, p, Icon::Close, "Cancel", ButtonStyle::Secondary)
+                            .clicked()
+                        {
+                            cmds.push(ModalCommand::CancelUpdateDownload);
+                        }
+                    }
+                    UpdateState::ReadyToInstall {
+                        release,
+                        installer_path,
+                    } => {
+                        render_release_header(ui, p, release);
+                        ui.add_space(SPACE_1);
+                        ui.horizontal(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_icon(ui.painter(), ir, Icon::CheckCircle, p.listening);
+                            ui.label(
+                                RichText::new("Installer downloaded and verified.")
+                                    .strong()
+                                    .size(12.5)
+                                    .color(p.text),
+                            );
+                        });
+                        if running_count > 0 {
+                            ui.add_space(SPACE_1);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Restarting will close {running_count} active terminal session(s)."
+                                ))
+                                .size(11.5)
+                                .color(p.waiting),
+                            );
+                        }
+                        ui.add_space(SPACE_2);
+                        ui.horizontal(|ui| {
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                "Install & Restart Now",
+                                ButtonStyle::Success,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::InstallUpdateNow(installer_path.clone()));
+                            }
+                            if action_button(ui, p, Icon::Close, "Later", ButtonStyle::Ghost)
+                                .clicked()
+                            {
+                                close_update_modal = true;
+                            }
+                        });
+                    }
+                    UpdateState::Error { message, .. } => {
+                        ui.label(
+                            RichText::new(format!("Update check failed: {message}"))
+                                .size(12.0)
+                                .color(p.destructive),
+                        );
+                        ui.add_space(SPACE_2);
+                        ui.horizontal(|ui| {
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::Download,
+                                "Retry",
+                                ButtonStyle::Primary,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::CheckForUpdates);
+                            }
+                            if action_button(
+                                ui,
+                                p,
+                                Icon::ExternalLink,
+                                "Open Releases Page",
+                                ButtonStyle::Secondary,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(ModalCommand::OpenReleaseUrl(format!(
+                                    "{REPO_URL}/releases"
+                                )));
+                            }
+                        });
+                    }
+                }
+            });
+        *state.update_modal_open = open && !close_update_modal;
     }
 
     // 4. Saved Workspace Profiles Manager
@@ -1606,4 +2044,45 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
     }
 
     cmds
+}
+
+fn render_release_header(ui: &mut egui::Ui, p: &ThemePalette, release: &UpdateRelease) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("Ports v{} available", release.version))
+                .strong()
+                .size(14.0)
+                .color(p.text),
+        );
+        status_pill(
+            ui,
+            p.surface,
+            p.text_muted,
+            p.border,
+            None,
+            &format!("current v{}", env!("CARGO_PKG_VERSION")),
+        );
+    });
+}
+
+fn render_release_notes(ui: &mut egui::Ui, p: &ThemePalette, notes: &str) {
+    ui.add_space(SPACE_1);
+    let body = if notes.trim().is_empty() {
+        "No release notes provided for this release."
+    } else {
+        notes.trim()
+    };
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(6)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(body).size(11.5).color(p.text_secondary));
+                });
+        });
 }

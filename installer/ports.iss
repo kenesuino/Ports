@@ -1,7 +1,7 @@
 ; Inno Setup 6 installer script for Ports Desktop Terminal & Localhost Manager
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 
 #ifndef RepoRoot
@@ -40,6 +40,7 @@ SetupIconFile={#IconPath}
 UninstallDisplayIcon={app}\ports-rust.exe
 UninstallDisplayName=Ports
 CloseApplications=yes
+RestartApplications=yes
 Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir={#OutputDir}
@@ -53,6 +54,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "autostart"; Description: "Launch Ports automatically when Windows starts"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
 Source: "{#ExePath}"; DestDir: "{app}"; DestName: "ports-rust.exe"; Flags: ignoreversion
@@ -63,5 +65,11 @@ Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\Ports"; Filename: "{app}\ports-rust.exe"; Comment: "Workspace-aware Windows terminal & localhost port manager"
 Name: "{autodesktop}\Ports"; Filename: "{app}\ports-rust.exe"; Tasks: desktopicon; Comment: "Workspace-aware Windows terminal & localhost port manager"
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Ports"; ValueData: """{app}\ports-rust.exe"" --background"; Tasks: autostart; Flags: uninsdeletevalue
+; Ensure uninstall removes the startup Run entry even if enabled later inside Ports Preferences
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Ports"; Flags: uninsdeletevalue
+
 [Run]
 Filename: "{app}\ports-rust.exe"; Description: "{cm:LaunchProgram,Ports}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ports-rust.exe"; Flags: nowait postinstall skipifnotsilent

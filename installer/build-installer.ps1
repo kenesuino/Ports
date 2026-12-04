@@ -44,7 +44,7 @@ try {
     }
 
     $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
-    $AppVersion = "0.1.0"
+    $AppVersion = "0.1.1"
     if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
         $AppVersion = $Matches[1]
     }
@@ -72,6 +72,11 @@ try {
 
     $Info = Get-Item $SetupExe
     Write-Host ("Installer built: {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB)) -ForegroundColor Green
+
+    $Hash = (Get-FileHash -Path $SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ShaPath = "$SetupExe.sha256"
+    "$Hash  $($Info.Name)" | Set-Content -Path $ShaPath -Encoding ascii -NoNewline
+    Write-Host ("SHA-256 checksum written: {0}" -f $ShaPath) -ForegroundColor Green
 } finally {
     Pop-Location
 }

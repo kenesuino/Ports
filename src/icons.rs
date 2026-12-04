@@ -50,6 +50,7 @@ pub enum Icon {
     ShellWsl,
     MoreHorizontal,
     Info,
+    Download,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,6 +431,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(pt(0.50, 0.50), r * 0.38, stroke);
             painter.circle_filled(pt(0.50, 0.31), (r * 0.065).max(1.0), color);
             painter.line_segment([pt(0.50, 0.45), pt(0.50, 0.70)], stroke);
+        }
+        Icon::Download => {
+            painter.line_segment([pt(0.50, 0.16), pt(0.50, 0.64)], stroke);
+            painter.add(Shape::line(
+                vec![pt(0.30, 0.46), pt(0.50, 0.66), pt(0.70, 0.46)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![pt(0.18, 0.68), pt(0.18, 0.84), pt(0.82, 0.84), pt(0.82, 0.68)],
+                stroke,
+            ));
         }
     }
 }

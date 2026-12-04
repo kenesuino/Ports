@@ -7,7 +7,9 @@ use crate::icons::{
     ButtonStyle, Icon, PortChipState, action_button, danger_icon_button, enabled_action_button,
     icon_button, paint_icon, port_chip, status_pill,
 };
-use crate::native::apply_window_chrome_for_frame;
+use crate::native::{
+    apply_window_chrome_for_frame, hide_hwnd, hwnd_from_handle, show_and_focus_hwnd,
+};
 use crate::port_monitor::{
     ExpectedPortSpec, Listener, PortConflict, collect_windows_listeners,
     detect_expected_port_conflicts, map_ports,
@@ -15,8 +17,10 @@ use crate::port_monitor::{
 use crate::profiles::{TerminalProfile, new_id};
 use crate::pty_session::available_shells;
 use crate::session_manager::{SessionState, TerminalSession};
+use crate::startup::{is_startup_enabled, set_startup_enabled};
 use crate::terminal_widget::render_terminal;
 use crate::theme::{SPACE_1, ThemeMode, apply_theme, install_fonts};
+use crate::tray::{TrayController, TrayEvent};
 use crate::ui::empty_state::render_empty_state;
 use crate::ui::header::{HeaderView, render_header_and_tabs};
 use crate::ui::inspector::{InspectorView, render_inspector};
@@ -30,6 +34,7 @@ use crate::ui::{
     PendingStopWorkspace, PendingWorkspaceReview, ProfileDraft, REPO_URL, SidebarAction,
     StatusBarAction,
 };
+use crate::updater::{UpdateManager, UpdateState, launch_installer};
 use crate::workspace_navigation::{NavSession, OTHER, WorkspaceNavigation};
 use eframe::egui::{self, CornerRadius, CursorIcon, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -92,6 +97,7 @@ pub struct PortsApp {
     shortcuts_open: bool,
     prefs_open: bool,
     about_open: bool,
+    update_modal_open: bool,
     manage_profiles_open: bool,
     profile_draft: Option<ProfileDraft>,
     editing_label: Option<(String, u16, String)>,
@@ -112,14 +118,44 @@ pub struct PortsApp {
     last_auto_probe: Instant,
     last_age_tick: Instant,
     available_shells_cache: Vec<(&'static str, std::path::PathBuf)>,
+
+    // Background / tray & auto-update state
+    tray: Option<TrayController>,
+    tray_rx: Receiver<TrayEvent>,
+    main_hwnd: Option<isize>,
+    window_visible: bool,
+    force_quit: bool,
+    tray_balloon_shown: bool,
+    updater: UpdateManager,
+    update_state: UpdateState,
+    startup_update_check_due: Option<Instant>,
+    last_update_check: Option<Instant>,
 }
 
 impl PortsApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
         install_fonts(&cc.egui_ctx);
         let mut config = load();
+        // Sync persisted startup flag with actual Windows HKCU Run registry state
+        let actual_startup = is_startup_enabled();
+        if config.launch_at_startup != actual_startup {
+            config.launch_at_startup = actual_startup;
+        }
         let theme_mode = ThemeMode::from_str_lossy(&config.theme_mode);
         apply_theme(&cc.egui_ctx, theme_mode);
+
+        let (tray_tx, tray_rx) = mpsc::channel::<TrayEvent>();
+        let tray = TrayController::start(cc.egui_ctx.clone(), tray_tx, !start_hidden);
+        let main_hwnd = hwnd_from_handle(cc);
+        if let (Some(t), Some(hwnd)) = (&tray, main_hwnd) {
+            t.set_main_hwnd(hwnd);
+        }
+        let updater = UpdateManager::new(cc.egui_ctx.clone());
+        let startup_update_check_due = if config.auto_check_updates {
+            Some(Instant::now() + Duration::from_secs(5))
+        } else {
+            None
+        };
 
         let loaded = config
             .loaded_workspace_ids
@@ -212,6 +248,7 @@ impl PortsApp {
             shortcuts_open: false,
             prefs_open: false,
             about_open: false,
+            update_modal_open: false,
             manage_profiles_open: false,
             profile_draft: None,
             editing_label: None,
@@ -230,6 +267,16 @@ impl PortsApp {
             last_auto_probe: Instant::now(),
             last_age_tick: Instant::now(),
             available_shells_cache: available_shells(),
+            tray,
+            tray_rx,
+            main_hwnd,
+            window_visible: !start_hidden,
+            force_quit: false,
+            tray_balloon_shown: false,
+            updater,
+            update_state: UpdateState::Idle,
+            startup_update_check_due,
+            last_update_check: None,
         }
     }
 
@@ -684,6 +731,7 @@ impl PortsApp {
             || self.shortcuts_open
             || self.prefs_open
             || self.about_open
+            || self.update_modal_open
             || self.manage_profiles_open
             || self.profile_draft.is_some()
             || self.editing_label.is_some()
@@ -860,6 +908,131 @@ impl PortsApp {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn show_main_window(&mut self, ctx: &egui::Context) {
+        self.window_visible = true;
+        if let Some(hwnd) = self.main_hwnd {
+            show_and_focus_hwnd(hwnd);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    fn hide_main_window(&mut self, ctx: &egui::Context) {
+        self.window_visible = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if let Some(hwnd) = self.main_hwnd {
+            hide_hwnd(hwnd);
+        }
+        if !self.tray_balloon_shown {
+            self.tray_balloon_shown = true;
+            if let Some(ref tray) = self.tray {
+                tray.show_balloon(
+                    "Ports is running in the background",
+                    "Terminals and port monitoring remain active. Click the tray icon to reopen or right-click to quit.",
+                );
+            }
+        }
+    }
+
+    fn quit_app_now(&mut self, ctx: &egui::Context) {
+        self.force_quit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn visible_update_version(&self) -> Option<&str> {
+        match &self.update_state {
+            UpdateState::Available(rel)
+            | UpdateState::Downloading { release: rel, .. }
+            | UpdateState::ReadyToInstall { release: rel, .. }
+                if rel.version != self.config.skipped_update_version =>
+            {
+                Some(rel.version.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn poll_tray_and_updater(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        while let Ok(ev) = self.tray_rx.try_recv() {
+            events.push(ev);
+        }
+        for ev in events {
+            match ev {
+                TrayEvent::ShowWindow => self.show_main_window(ctx),
+                TrayEvent::HideWindow => self.hide_main_window(ctx),
+                TrayEvent::OpenPrefs => {
+                    self.show_main_window(ctx);
+                    self.prefs_open = true;
+                }
+                TrayEvent::CheckUpdates => {
+                    self.show_main_window(ctx);
+                    self.update_modal_open = true;
+                    if !matches!(
+                        self.update_state,
+                        UpdateState::Checking { .. }
+                            | UpdateState::Downloading { .. }
+                            | UpdateState::ReadyToInstall { .. }
+                    ) {
+                        self.last_update_check = Some(Instant::now());
+                        self.updater.check_now(true);
+                    }
+                }
+                TrayEvent::Quit => self.quit_app_now(ctx),
+            }
+        }
+
+        if let Some(next_state) = self.updater.poll() {
+            match &next_state {
+                UpdateState::UpToDate { manual: true } => {
+                    self.set_toast(format!("Ports v{} is up to date", env!("CARGO_PKG_VERSION")));
+                }
+                UpdateState::Available(rel) => {
+                    if rel.version != self.config.skipped_update_version {
+                        self.set_toast(format!("Ports v{} is available", rel.version));
+                    }
+                }
+                UpdateState::ReadyToInstall { release, .. } => {
+                    self.set_toast(format!(
+                        "Ports v{} downloaded — ready to install",
+                        release.version
+                    ));
+                    self.update_modal_open = true;
+                }
+                UpdateState::Error {
+                    message,
+                    manual: true,
+                } => {
+                    self.set_toast(format!("Update check failed: {message}"));
+                }
+                _ => {}
+            }
+            self.update_state = next_state;
+        }
+
+        // Scheduled background update checks (5s after startup, then every 6 hours)
+        if self.config.auto_check_updates
+            && matches!(
+                self.update_state,
+                UpdateState::Idle | UpdateState::UpToDate { .. } | UpdateState::Error { .. }
+            )
+        {
+            let due = self
+                .startup_update_check_due
+                .is_some_and(|t| Instant::now() >= t)
+                || self
+                    .last_update_check
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
+            if due {
+                self.startup_update_check_due = None;
+                self.last_update_check = Some(Instant::now());
+                self.updater.check_now(false);
             }
         }
     }
@@ -1803,6 +1976,27 @@ impl PortsApp {
 
 impl eframe::App for PortsApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.main_hwnd.is_none()
+            && let Some(hwnd) = hwnd_from_handle(frame)
+        {
+            self.main_hwnd = Some(hwnd);
+            if let Some(ref tray) = self.tray {
+                tray.set_main_hwnd(hwnd);
+            }
+        }
+
+        // Intercept window Close (X / Alt+F4) to hide to the system tray when enabled
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.force_quit
+            && self.config.close_to_tray
+            && self.tray.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_main_window(ctx);
+        }
+
+        self.poll_tray_and_updater(ctx);
+
         let palette = self.theme_mode.palette();
         let target_anim = motion_duration(&self.config.reduced_motion, DURATION_FAST);
         if (ctx.style().animation_time - target_anim).abs() > f32::EPSILON {
@@ -1847,6 +2041,16 @@ impl eframe::App for PortsApp {
             .filter(|s| !matches!(s.state, SessionState::Exited | SessionState::Failed))
             .count();
         let live_ports: usize = self.sessions.iter().map(|s| s.listeners.len()).sum();
+        let update_badge = self.visible_update_version().map(|v| format!("v{v}"));
+        if let Some(ref tray) = self.tray {
+            let status_line = format!("{running_sessions} running · {live_ports} ports");
+            let tooltip = if running_sessions > 0 || live_ports > 0 {
+                format!("Ports — {status_line}")
+            } else {
+                "Ports".to_owned()
+            };
+            tray.update_status(tooltip, status_line, self.window_visible, update_badge);
+        }
         let sb_view = StatusBarView {
             palette: &palette,
             theme_mode: self.theme_mode,
@@ -1857,6 +2061,7 @@ impl eframe::App for PortsApp {
             sidebar_visible: self.config.left_sidebar_visible,
             inspector_visible: self.config.ports_inspector_visible,
             font_size: self.config.terminal_font_size,
+            update_available: self.visible_update_version(),
         };
         if let Some(sb_action) = render_status_bar(ctx, &sb_view) {
             match sb_action {
@@ -1896,6 +2101,9 @@ impl eframe::App for PortsApp {
                 }
                 StatusBarAction::OpenAbout => {
                     self.about_open = !self.about_open;
+                }
+                StatusBarAction::OpenUpdateModal => {
+                    self.update_modal_open = !self.update_modal_open;
                 }
                 StatusBarAction::OpenRepo => {
                     let _ = open::that(REPO_URL);
@@ -1981,6 +2189,8 @@ impl eframe::App for PortsApp {
                 shortcuts_open: &mut self.shortcuts_open,
                 prefs_open: &mut self.prefs_open,
                 about_open: &mut self.about_open,
+                update_modal_open: &mut self.update_modal_open,
+                update_state: &self.update_state,
                 manage_profiles_open: &mut self.manage_profiles_open,
                 profile_draft: &mut self.profile_draft,
                 editing_label: &mut self.editing_label,
@@ -2053,6 +2263,57 @@ impl eframe::App for PortsApp {
                 ModalCommand::OpenRepo => {
                     let _ = open::that(REPO_URL);
                 }
+                ModalCommand::CheckForUpdates => {
+                    self.update_modal_open = true;
+                    self.last_update_check = Some(Instant::now());
+                    self.updater.check_now(true);
+                }
+                ModalCommand::DownloadUpdate(release) => {
+                    self.updater.start_download(*release);
+                }
+                ModalCommand::CancelUpdateDownload => {
+                    self.updater.cancel_download();
+                }
+                ModalCommand::InstallUpdateNow(path) => match launch_installer(&path) {
+                    Ok(()) => {
+                        self.quit_app_now(ctx);
+                    }
+                    Err(e) => {
+                        self.set_toast(e);
+                    }
+                },
+                ModalCommand::SkipUpdateVersion(ver) => {
+                    self.config.skipped_update_version = ver.clone();
+                    save(&mut self.config);
+                    self.set_toast(format!("Skipped update v{ver}"));
+                }
+                ModalCommand::OpenReleaseUrl(url) => {
+                    let _ = open::that(url);
+                }
+                ModalCommand::SetStartup {
+                    enabled,
+                    start_in_background,
+                } => match set_startup_enabled(enabled, start_in_background) {
+                    Ok(()) => {
+                        self.config.launch_at_startup = enabled;
+                        self.config.start_in_background = start_in_background;
+                        save(&mut self.config);
+                        self.set_toast(if enabled {
+                            "Enabled launch on Windows startup"
+                        } else {
+                            "Disabled launch on Windows startup"
+                        });
+                    }
+                    Err(e) => {
+                        self.set_toast(e);
+                    }
+                },
+                ModalCommand::HideToTray => {
+                    self.hide_main_window(ctx);
+                }
+                ModalCommand::QuitApp => {
+                    self.quit_app_now(ctx);
+                }
                 ModalCommand::Toast(msg) => self.set_toast(msg),
             }
         }
@@ -2063,6 +2324,9 @@ impl eframe::App for PortsApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(ref mut tray) = self.tray {
+            tray.shutdown();
+        }
         self.poll_stop.store(true, Ordering::Relaxed);
         self.probe_pool.close();
         for s in &mut self.sessions {
