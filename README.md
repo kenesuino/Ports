@@ -8,7 +8,7 @@
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_Edition-b7410e?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform Windows x64](https://img.shields.io/badge/Platform-Windows_10_%2F_11_(x64)-2d2d2d?style=flat-square&logo=windows&logoColor=white)](https://github.com/kenesuino/Ports)
-[![Version 0.2.0](https://img.shields.io/badge/Version-0.2.0-4a7a5f?style=flat-square)](https://github.com/kenesuino/Ports)
+[![Version 0.2.1](https://img.shields.io/badge/Version-0.2.1-4a7a5f?style=flat-square)](https://github.com/kenesuino/Ports)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-kenesuino%2FPorts-24292f?style=flat-square&logo=github)](https://github.com/kenesuino/Ports)
 
 
@@ -69,7 +69,7 @@ Local full-stack development quickly turns into a tangle of anonymous terminal t
 ## Installation
 
 ### Windows Installer (`.exe`)
-Build or run the Inno Setup 6 installer (`dist\Ports-Setup-0.2.0.exe`):
+Build or run the Inno Setup 6 installer (`dist\Ports-Setup-0.2.1.exe`):
 - Supports **per-user installation** (`%LOCALAPPDATA%\Programs\Ports`, no admin elevation required) or **all-users installation** when elevated.
 - Adds a Start Menu shortcut, optional Desktop shortcut, clean Windows **Installed Apps** uninstaller, and automatic upgrade close-handling.
 
@@ -99,7 +99,7 @@ cargo run --release
 #### Build Standalone Windows Installer (`.exe`)
 
 ```powershell
-# Compiles release binary + embeds PORTS.svg icon + packages dist\Ports-Setup-0.2.0.exe
+# Compiles release binary + embeds PORTS.svg icon + packages dist\Ports-Setup-0.2.1.exe
 .\installer\build-installer.ps1
 ```
 

@@ -270,10 +270,20 @@ pub fn render_service_map(
                 ));
             }
 
+            let stopped_defs_count = if view.visible_sessions.is_empty() {
+                view.config
+                    .profiles
+                    .iter()
+                    .find(|pr| pr.id == view.workspace_id)
+                    .map(|pr| pr.terminals.len())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             let terms_bottom = term_rects
                 .last()
                 .map(|r| r.bottom())
-                .unwrap_or(nodes_top + 110.0);
+                .unwrap_or(nodes_top + 84.0 + (stopped_defs_count as f32) * 36.0 + 16.0);
             let ports_bottom = port_rects
                 .last()
                 .map(|r| r.bottom())
@@ -353,11 +363,20 @@ pub fn render_service_map(
                     Stroke::new(1.0_f32, p.border),
                     StrokeKind::Inside,
                 );
-                ui.painter().text(
-                    empty_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "No running terminals in this workspace",
-                    egui::FontId::proportional(11.5),
+                let empty_galley = ui.fonts(|f| {
+                    f.layout(
+                        "No running terminals in this workspace".to_owned(),
+                        egui::FontId::proportional(11.5),
+                        p.text_muted,
+                        (col_w - 24.0).max(60.0),
+                    )
+                });
+                ui.painter().galley(
+                    Pos2::new(
+                        empty_rect.center().x - empty_galley.size().x * 0.5,
+                        empty_rect.center().y - empty_galley.size().y * 0.5,
+                    ),
+                    empty_galley,
                     p.text_muted,
                 );
 
@@ -390,7 +409,10 @@ pub fn render_service_map(
                             Vec2::splat(12.0),
                         );
                         paint_icon(ui.painter(), ir, Icon::Play, p.listening);
-                        ui.painter().text(
+                        let btn_clip = ui
+                            .painter()
+                            .with_clip_rect(btn_rect.shrink2(Vec2::new(8.0, 2.0)));
+                        btn_clip.text(
                             Pos2::new(ir.right() + 6.0, btn_rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             format!("Start {}", def.name),
@@ -429,11 +451,20 @@ pub fn render_service_map(
                     Stroke::new(1.0_f32, p.border),
                     StrokeKind::Inside,
                 );
-                ui.painter().text(
-                    empty_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "No live or expected ports yet",
-                    egui::FontId::proportional(11.5),
+                let empty_galley = ui.fonts(|f| {
+                    f.layout(
+                        "No live or expected ports yet".to_owned(),
+                        egui::FontId::proportional(11.5),
+                        p.text_muted,
+                        (col_w - 24.0).max(60.0),
+                    )
+                });
+                ui.painter().galley(
+                    Pos2::new(
+                        empty_rect.center().x - empty_galley.size().x * 0.5,
+                        empty_rect.center().y - empty_galley.size().y * 0.5,
+                    ),
+                    empty_galley,
                     p.text_muted,
                 );
             } else {
@@ -485,6 +516,7 @@ fn paint_workspace_card(
         Stroke::new(1.2_f32, p.accent),
         StrokeKind::Inside,
     );
+    let painter = &painter.with_clip_rect(rect.shrink(6.0));
 
     let icon_r = Rect::from_min_size(
         Pos2::new(rect.left() + 12.0, rect.top() + 14.0),
@@ -557,6 +589,7 @@ fn paint_terminal_node(
         Pos2::new(rect.left() + 4.0, rect.bottom() - 8.0),
     );
     painter.rect_filled(bar, CornerRadius::same(2), accent);
+    let painter = &painter.with_clip_rect(rect.shrink(6.0));
 
     // Header row: shell icon + name + status dot
     let icon_r = Rect::from_min_size(
@@ -696,6 +729,7 @@ fn paint_port_node(
     );
 
     let dot_pos = Pos2::new(rect.left() + 12.0, rect.top() + 16.0);
+    let painter = &painter.with_clip_rect(rect.shrink(6.0));
     painter.circle_filled(dot_pos, 3.5, fg.gamma_multiply(pulse));
 
     let title = if node.label.is_empty() {

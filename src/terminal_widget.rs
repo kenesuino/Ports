@@ -138,8 +138,13 @@ pub fn render_terminal(
     let cols = ((inner.width() / char_w).floor() as u16).max(10);
     let rows = ((inner.height() / row_h).floor() as u16).max(4);
 
+    // Never resize ConPTY to bogus tiny dimensions during window minimize, tray hide,
+    // or transient panel collapse frames (which would hard-wrap CLI output at ~14 cols).
+    let is_minimized = ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false));
+    let can_resize_pty =
+        !is_minimized && inner.width() >= 200.0 && inner.height() >= 60.0 && cols >= 30 && rows >= 6;
     let mut need_resize = false;
-    if let Ok(vt) = session.parser.lock() {
+    if can_resize_pty && let Ok(vt) = session.parser.lock() {
         let (cur_rows, cur_cols) = vt.screen().size();
         if cur_cols != cols || cur_rows != rows {
             need_resize = true;
@@ -340,28 +345,44 @@ pub fn render_terminal(
             let galley = ui.fonts(|f| f.layout_job(job));
             painter.galley(Pos2::new(inner.min.x, y), galley, palette.terminal_fg);
 
-            if show_cursor && r == cur_row && cur_col < s_cols {
-                let c_rect = Rect::from_min_size(
-                    Pos2::new(inner.min.x + (cur_col as f32) * char_w, y),
-                    Vec2::new(char_w, row_h),
-                );
+            if show_cursor && r == cur_row && s_cols > 0 {
+                let clamped_col = cur_col.min(s_cols.saturating_sub(1));
+                let cx = inner.min.x + (clamped_col as f32) * char_w;
+                let bar_rect = Rect::from_min_size(Pos2::new(cx, y + 1.0), Vec2::new(2.0, (row_h - 2.0).max(4.0)));
                 if response.has_focus() {
-                    painter.rect_filled(c_rect, 1.0, palette.cursor_fill);
+                    let t = ui.input(|i| i.time);
+                    let blink_on = ((t / 0.53).floor() as u64).is_multiple_of(2);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(260));
+                    if blink_on {
+                        painter.rect_filled(bar_rect, 0.5, palette.cursor_fill);
+                    }
                 } else {
-                    painter.rect_stroke(
-                        c_rect,
-                        1.0,
-                        Stroke::new(1.0_f32, palette.text_muted),
-                        egui::StrokeKind::Inside,
-                    );
+                    painter.rect_filled(bar_rect, 0.5, palette.text_muted);
                 }
             }
         }
 
         if screen.scrollback() > 0 {
-            let badge_pos = Pos2::new(rect.max.x - 118.0, rect.min.y + 8.0);
-            let badge_rect = Rect::from_min_size(badge_pos, Vec2::new(108.0, 22.0));
-            painter.rect_filled(badge_rect, 4.0, palette.waiting_bg);
+            let badge_pos = Pos2::new(rect.max.x - 126.0, rect.min.y + 8.0);
+            let badge_rect = Rect::from_min_size(badge_pos, Vec2::new(116.0, 22.0));
+            let badge_resp = ui
+                .interact(
+                    badge_rect,
+                    egui::Id::new(("term_scrollback_badge", &session.id)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Scrolled up — click to jump to live bottom");
+            painter.rect_filled(
+                badge_rect,
+                4.0,
+                if badge_resp.hovered() {
+                    palette.hover
+                } else {
+                    palette.waiting_bg
+                },
+            );
             painter.rect_stroke(
                 badge_rect,
                 4.0,
@@ -375,6 +396,13 @@ pub fn render_terminal(
                 FontId::proportional(11.0),
                 palette.waiting,
             );
+            if badge_resp.clicked() {
+                drop(vt);
+                session.scroll_offset = 0;
+                if let Ok(mut vt_mut) = session.parser.lock() {
+                    vt_mut.set_scrollback(0);
+                }
+            }
         }
     }
 

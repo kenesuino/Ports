@@ -44,7 +44,7 @@ try {
     }
 
     $CargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
-    $AppVersion = "0.2.0"
+    $AppVersion = "0.2.1"
     if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
         $AppVersion = $Matches[1]
     }

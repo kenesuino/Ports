@@ -1,6 +1,6 @@
 [package]
 name = "ports-rust"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "100% pure Rust Windows desktop terminal manager with remembered workspace navigation, ConPTY sessions, and descendant-aware localhost port control"
 
