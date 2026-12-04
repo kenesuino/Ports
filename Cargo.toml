@@ -1,0 +1,45 @@
+[package]
+name = "ports-rust"
+version = "0.1.0"
+edition = "2024"
+description = "100% pure Rust Windows desktop terminal manager with remembered workspace navigation, ConPTY sessions, and descendant-aware localhost port control"
+
+[dependencies]
+eframe = "0.31"
+portable-pty = "0.9"
+vt100 = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+base64 = "0.22"
+open = "5"
+raw-window-handle = "0.6"
+resvg = "0.45"
+rfd = { version = "0.15", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Graphics_Dwm",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+resvg = "0.45"
+ico = "0.4"
+winresource = "0.1"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+redundant_clone = "warn"
+needless_collect = "warn"
+large_enum_variant = "warn"
+
+[profile.release]
+lto = true
+strip = "symbols"
