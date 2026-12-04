@@ -1,6 +1,6 @@
 //! Optional bounded loopback HTTP response checks; no redirects or proxy use.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 pub const MAX_WORKERS: usize = 4;
 pub const TIMEOUT_SECS: f64 = 1.0;
+pub const MAX_PROBE_HISTORY: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeResult {
     pub state: String,
     pub status: u16,
     pub detail: String,
+    pub latency_ms: u32,
 }
 
 impl ProbeResult {
@@ -24,17 +26,51 @@ impl ProbeResult {
             state: state.to_owned(),
             status,
             detail: detail.to_owned(),
+            latency_ms: 0,
         }
+    }
+
+    pub fn with_latency(mut self, latency_ms: u32) -> Self {
+        self.latency_ms = latency_ms;
+        self
     }
 
     pub fn label(&self) -> String {
         if self.state == "responding" {
-            format!("HTTP {}", self.status)
+            if self.latency_ms > 0 {
+                format!("HTTP {} · {}ms", self.status, self.latency_ms)
+            } else {
+                format!("HTTP {}", self.status)
+            }
         } else if self.state == "protocol_mismatch" {
             "not HTTP".to_owned()
         } else {
             self.state.clone()
         }
+    }
+}
+
+/// Bounded ring buffer of recent HTTP probe latencies (ms) for sparklines.
+#[derive(Debug, Clone, Default)]
+pub struct ProbeHistory {
+    samples: VecDeque<(bool, u32)>,
+}
+
+impl ProbeHistory {
+    pub fn push(&mut self, result: &ProbeResult) {
+        if self.samples.len() >= MAX_PROBE_HISTORY {
+            self.samples.pop_front();
+        }
+        let ok = result.state == "responding" && result.status < 500;
+        self.samples.push_back((ok, result.latency_ms));
+    }
+
+    pub fn latency_series(&self) -> Vec<f32> {
+        self.samples.iter().map(|(_, ms)| *ms as f32).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
     }
 }
 
@@ -46,8 +82,9 @@ pub fn probe(port: u16, host: &str, timeout_secs: f64) -> ProbeResult {
         return ProbeResult::new("refused", 0, "Invalid loopback endpoint");
     }
 
+    let started = Instant::now();
     let timeout = Duration::from_secs_f64(timeout_secs.max(0.05));
-    let deadline = Instant::now() + timeout;
+    let deadline = started + timeout;
     let addr = SocketAddr::new(ip, port);
 
     let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
@@ -121,7 +158,8 @@ pub fn probe(port: u16, host: &str, timeout_secs: f64) -> ProbeResult {
         && proto.starts_with("HTTP/")
         && let Ok(status) = code.parse::<u16>()
     {
-        return ProbeResult::new("responding", status, "");
+        let elapsed_ms = started.elapsed().as_millis().clamp(1, u32::MAX as u128) as u32;
+        return ProbeResult::new("responding", status, "").with_latency(elapsed_ms);
     }
 
     ProbeResult::new("protocol_mismatch", 0, "")
@@ -267,7 +305,12 @@ mod tests {
         server.join().unwrap();
         assert_eq!(res.state, "responding");
         assert_eq!(res.status, 200);
-        assert_eq!(res.label(), "HTTP 200");
+        assert!(res.latency_ms >= 1);
+        assert!(res.label().starts_with("HTTP 200 · "));
+
+        let mut hist = ProbeHistory::default();
+        hist.push(&res);
+        assert_eq!(hist.latency_series().len(), 1);
     }
 
     #[test]

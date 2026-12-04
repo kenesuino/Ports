@@ -2,7 +2,7 @@
 
 use crate::app_icon::{BrandTextures, window_icon};
 use crate::config_store::{Config, load, save};
-use crate::http_probe::{ProbePool, ProbeResult};
+use crate::http_probe::{ProbeHistory, ProbePool, ProbeResult};
 use crate::icons::{
     ButtonStyle, Icon, PortChipState, action_button, danger_icon_button, enabled_action_button,
     icon_button, paint_icon, port_chip, status_pill,
@@ -18,21 +18,26 @@ use crate::profiles::{TerminalProfile, new_id};
 use crate::pty_session::available_shells;
 use crate::session_manager::{SessionState, TerminalSession};
 use crate::startup::{is_startup_enabled, set_startup_enabled};
+use crate::telemetry::{CpuSampler, ResourceHistory, ResourceSample, read_git_branch};
 use crate::terminal_widget::render_terminal;
-use crate::theme::{SPACE_1, ThemeMode, apply_theme, install_fonts};
+use crate::theme::{
+    SPACE_1, TerminalColorScheme, ThemeMode, apply_theme, available_mono_fonts, install_fonts,
+    palette_with_terminal_scheme,
+};
 use crate::tray::{TrayController, TrayEvent};
 use crate::ui::empty_state::render_empty_state;
 use crate::ui::header::{HeaderView, render_header_and_tabs};
 use crate::ui::inspector::{InspectorView, render_inspector};
 use crate::ui::modals::{ModalCommand, ModalState, render_modals};
 use crate::ui::motion::{DURATION_FAST, animated_accordion, motion_duration};
+use crate::ui::service_map::{ServiceMapView, render_service_map};
 use crate::ui::sidebar::{SidebarView, render_sidebar};
 use crate::ui::status_bar::{StatusBarView, render_status_bar};
 use crate::ui::title_bar::{TitleBarAction, TitleBarView, handle_borderless_resize, render_title_bar};
 use crate::ui::{
     EmptyStateAction, HeaderAction, InspectorAction, PendingKill, PendingReview,
-    PendingStopWorkspace, PendingWorkspaceReview, ProfileDraft, REPO_URL, SidebarAction,
-    StatusBarAction,
+    PendingStopWorkspace, PendingWorkspaceReview, ProfileDraft, REPO_URL, ServiceMapAction,
+    SidebarAction, StatusBarAction,
 };
 use crate::updater::{UpdateManager, UpdateState, launch_installer};
 use crate::workspace_navigation::{NavSession, OTHER, WorkspaceNavigation};
@@ -46,6 +51,7 @@ use std::time::{Duration, Instant};
 
 struct SnapshotRequest {
     sessions: Vec<SessionPollInput>,
+    workspace_cwds: Vec<(String, String)>,
 }
 
 struct SessionPollInput {
@@ -57,6 +63,8 @@ struct SessionPollInput {
 struct SnapshotUpdate {
     attributed: HashMap<String, Vec<Listener>>,
     external: Vec<Listener>,
+    resources: HashMap<String, ResourceSample>,
+    git_branches: HashMap<String, Option<String>>,
 }
 
 struct ProbeMsg {
@@ -69,6 +77,8 @@ pub struct PortsApp {
     config: Config,
     nav: WorkspaceNavigation,
     theme_mode: ThemeMode,
+    terminal_color_scheme: TerminalColorScheme,
+    available_mono_fonts: Vec<String>,
     last_applied_chrome_state: Option<(bool, bool, (u8, u8, u8))>,
     brand_textures: BrandTextures,
     window_icon: Option<Arc<egui::IconData>>,
@@ -80,6 +90,10 @@ pub struct PortsApp {
     cached_conflicts: Vec<PortConflict>,
     known_managed_ports: HashSet<(String, u16)>,
     probe_results: HashMap<String, ProbeResult>,
+    probe_history: HashMap<String, ProbeHistory>,
+    resource_history: HashMap<String, ResourceHistory>,
+    git_branches: HashMap<String, Option<String>>,
+    service_map_open: bool,
     probe_rx: Receiver<ProbeMsg>,
     probe_pool: ProbePool,
 
@@ -134,14 +148,17 @@ pub struct PortsApp {
 
 impl PortsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
-        install_fonts(&cc.egui_ctx);
         let mut config = load();
+        install_fonts(&cc.egui_ctx, &config.terminal_font_family);
         // Sync persisted startup flag with actual Windows HKCU Run registry state
         let actual_startup = is_startup_enabled();
         if config.launch_at_startup != actual_startup {
             config.launch_at_startup = actual_startup;
         }
         let theme_mode = ThemeMode::from_str_lossy(&config.theme_mode);
+        let terminal_color_scheme =
+            TerminalColorScheme::from_str_lossy(&config.terminal_color_scheme);
+        let available_mono_fonts = available_mono_fonts();
         apply_theme(&cc.egui_ctx, theme_mode);
 
         let (tray_tx, tray_rx) = mpsc::channel::<TrayEvent>();
@@ -182,6 +199,7 @@ impl PortsApp {
         let poll_thread = thread::Builder::new()
             .name("ports-poll-bg".to_owned())
             .spawn(move || {
+                let mut cpu_sampler = CpuSampler::new();
                 while !stop_flag.load(Ordering::Relaxed) {
                     match poll_req_rx.recv_timeout(Duration::from_millis(300)) {
                         Ok(mut req) => {
@@ -191,17 +209,38 @@ impl PortsApp {
                             let windows = collect_windows_listeners();
                             let mut members = HashMap::new();
                             let mut roots = HashMap::new();
+                            let mut resources = HashMap::new();
+                            let mut all_active_pids = HashSet::new();
+
                             for s in &req.sessions {
-                                members.insert(s.id.clone(), s.descendant_pids.clone());
+                                let mut pids = s.descendant_pids.clone();
                                 if let Some(pid) = s.pty_pid {
                                     roots.insert(s.id.clone(), pid);
+                                    pids.insert(pid);
+                                }
+                                all_active_pids.extend(&pids);
+                                resources.insert(s.id.clone(), cpu_sampler.sample_group(&pids));
+                                members.insert(s.id.clone(), s.descendant_pids.clone());
+                            }
+                            cpu_sampler.retain_pids(&all_active_pids);
+
+                            let mut git_branches = HashMap::new();
+                            for (ws_id, cwd) in &req.workspace_cwds {
+                                if !cwd.is_empty() {
+                                    git_branches.insert(
+                                        ws_id.clone(),
+                                        read_git_branch(std::path::Path::new(cwd)),
+                                    );
                                 }
                             }
+
                             let (attributed, external) =
                                 map_ports(&members, &windows, Some(&roots));
                             let _ = poll_res_tx.send(SnapshotUpdate {
                                 attributed,
                                 external,
+                                resources,
+                                git_branches,
                             });
                             ctx_poll.request_repaint();
                         }
@@ -223,6 +262,8 @@ impl PortsApp {
             config,
             nav,
             theme_mode,
+            terminal_color_scheme,
+            available_mono_fonts,
             last_applied_chrome_state: None,
             brand_textures: BrandTextures::default(),
             window_icon: window_icon().map(Arc::new),
@@ -233,6 +274,10 @@ impl PortsApp {
             cached_conflicts: Vec::new(),
             known_managed_ports: HashSet::new(),
             probe_results: HashMap::new(),
+            probe_history: HashMap::new(),
+            resource_history: HashMap::new(),
+            git_branches: HashMap::new(),
+            service_map_open: false,
             probe_rx,
             probe_pool,
             selected_load_profile_idx: 0,
@@ -518,6 +563,7 @@ impl PortsApp {
         session.restart_cmd = def.restart_cmd.clone();
         session.accent = def.accent.clone();
         session.expected_ports = def.expected_ports.clone();
+        session.auto_restart = def.auto_restart;
         let wake_ctx = self.egui_ctx.clone();
         session.set_wakeup(move || wake_ctx.request_repaint());
         session.start(120, 30);
@@ -774,6 +820,9 @@ impl PortsApp {
             if mods.ctrl && mods.shift && i.key_pressed(Key::E) {
                 actions.push("toggle_inspector");
             }
+            if mods.ctrl && mods.shift && i.key_pressed(Key::M) {
+                actions.push("toggle_service_map");
+            }
             for (idx, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
                 .into_iter()
                 .enumerate()
@@ -878,6 +927,9 @@ impl PortsApp {
                 }
                 "shortcuts" => {
                     self.shortcuts_open = !self.shortcuts_open;
+                }
+                "toggle_service_map" => {
+                    self.service_map_open = !self.service_map_open;
                 }
                 "font_up" => {
                     self.config.terminal_font_size = (self.config.terminal_font_size + 1).min(20);
@@ -1039,16 +1091,29 @@ impl PortsApp {
 
     fn poll_background(&mut self, ctx: &egui::Context) {
         let mut any_session_changed = false;
+        let mut any_watchdog_pending = false;
         for s in &mut self.sessions {
             if s.poll_events() {
                 any_session_changed = true;
             }
+            if s.tick_watchdog() {
+                any_session_changed = true;
+            }
+            if s.watchdog_next_restart.is_some() {
+                any_watchdog_pending = true;
+            }
         }
         if any_session_changed {
             ctx.request_repaint();
+        } else if any_watchdog_pending {
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
 
         while let Ok(msg) = self.probe_rx.try_recv() {
+            self.probe_history
+                .entry(msg.key.clone())
+                .or_default()
+                .push(&msg.result);
             self.probe_results.insert(msg.key, msg.result);
         }
 
@@ -1068,6 +1133,15 @@ impl PortsApp {
                     }
                 }
                 s.listeners = list;
+                if let Some(&sample) = update.resources.get(&s.id) {
+                    self.resource_history
+                        .entry(s.id.clone())
+                        .or_default()
+                        .push(sample);
+                }
+            }
+            for (ws_id, branch) in update.git_branches {
+                self.git_branches.insert(ws_id, branch);
             }
             self.external_listeners = update.external;
             if let Some((name, port)) = new_ports.first() {
@@ -1094,8 +1168,32 @@ impl PortsApp {
                     });
                 }
             }
+            let mut workspace_cwds = Vec::new();
+            for prof in &self.config.profiles {
+                if let Some(cwd) = prof
+                    .terminals
+                    .iter()
+                    .map(|t| t.cwd.as_str())
+                    .find(|c| !c.is_empty())
+                {
+                    workspace_cwds.push((prof.id.clone(), cwd.to_owned()));
+                }
+            }
+            if let Some(active_id) = self.active_session_id()
+                && let Some(s) = self.sessions.iter().find(|x| x.id == active_id)
+            {
+                let cwd = if !s.current_cwd.is_empty() {
+                    &s.current_cwd
+                } else {
+                    &s.cwd
+                };
+                if !cwd.is_empty() {
+                    workspace_cwds.push((self.nav.selected.clone(), cwd.to_owned()));
+                }
+            }
             let _ = self.poll_req_tx.send(SnapshotRequest {
                 sessions: req_sessions,
+                workspace_cwds,
             });
         }
 
@@ -1282,7 +1380,7 @@ impl PortsApp {
     }
 
     fn render_center(&mut self, ctx: &egui::Context) {
-        let palette = self.theme_mode.palette();
+        let palette = palette_with_terminal_scheme(self.theme_mode, self.terminal_color_scheme);
         let nav_list = self.nav_sessions();
         let visible_ids: Vec<String> = self
             .nav
@@ -1292,8 +1390,14 @@ impl PortsApp {
             .collect();
         let active_id = self.active_session_id();
         let total_live_ports: usize = self.sessions.iter().map(|s| s.listeners.len()).sum();
+        let current_git_branch = self
+            .git_branches
+            .get(&self.nav.selected)
+            .and_then(|b| b.as_deref())
+            .map(str::to_owned);
 
         let mut header_actions = Vec::new();
+        let mut service_map_actions = Vec::new();
         let mut empty_action: Option<EmptyStateAction> = None;
 
         egui::CentralPanel::default()
@@ -1320,8 +1424,28 @@ impl PortsApp {
                     split_session_ids: &self.split_pane_ids,
                     max_split_panes: self.max_split_panes(),
                     popped_out_ids: &self.popped_out_ids,
+                    service_map_open: self.service_map_open,
+                    git_branch: current_git_branch.as_deref(),
                 };
                 header_actions = render_header_and_tabs(ui, &hview);
+
+                if self.service_map_open {
+                    self.terminal_has_focus = false;
+                    let sm_view = ServiceMapView {
+                        palette: &palette,
+                        config: &self.config,
+                        workspace_id: &self.nav.selected,
+                        workspace_name: self.selected_workspace_name(),
+                        git_branch: current_git_branch.as_deref(),
+                        visible_sessions: &visible_sessions,
+                        conflicts: &self.cached_conflicts,
+                        resource_history: &self.resource_history,
+                        probe_results: &self.probe_results,
+                        probe_history: &self.probe_history,
+                    };
+                    service_map_actions = render_service_map(ui, &sm_view);
+                    return;
+                }
 
                 // Floating Ctrl+F search bar
                 let mut search_closed_this_frame = false;
@@ -1604,6 +1728,44 @@ impl PortsApp {
                 } else if let Some(ref sid) = active_id
                     && let Some(session) = self.sessions.iter_mut().find(|x| &x.id == sid)
                 {
+                    if let Some(secs) = session.watchdog_countdown_secs() {
+                        let sid_cancel = session.id.clone();
+                        egui::Frame::new()
+                            .fill(palette.waiting_bg)
+                            .stroke(Stroke::new(1.0_f32, palette.waiting_border))
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (ar, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    paint_icon(ui.painter(), ar, Icon::Restart, palette.waiting);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Auto-Restart Watchdog: restarting in {secs}s…"
+                                        ))
+                                        .size(12.0)
+                                        .color(palette.waiting),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if action_button(
+                                                ui,
+                                                &palette,
+                                                Icon::Close,
+                                                "Cancel",
+                                                ButtonStyle::Ghost,
+                                            )
+                                            .clicked()
+                                            {
+                                                header_actions
+                                                    .push(HeaderAction::CancelWatchdog(sid_cancel));
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                    }
                     if !session.last_error.is_empty() {
                         egui::Frame::new()
                             .fill(palette.destructive_bg)
@@ -1688,6 +1850,15 @@ impl PortsApp {
                     self.config.ports_inspector_visible = !self.config.ports_inspector_visible;
                     save(&mut self.config);
                 }
+                HeaderAction::ToggleServiceMap => {
+                    self.service_map_open = !self.service_map_open;
+                }
+                HeaderAction::CancelWatchdog(sid) => {
+                    if let Some(s) = self.sessions.iter_mut().find(|x| x.id == sid) {
+                        s.cancel_watchdog();
+                        self.set_toast("Cancelled auto-restart watchdog");
+                    }
+                }
                 HeaderAction::RestartSession(sid) => {
                     if let Some(s) = self.sessions.iter_mut().find(|x| x.id == sid) {
                         if s.shell == "cmd" {
@@ -1738,6 +1909,31 @@ impl PortsApp {
                 HeaderAction::FocusInspector => {
                     self.config.ports_inspector_visible = true;
                     save(&mut self.config);
+                }
+            }
+        }
+
+        for act in service_map_actions {
+            match act {
+                ServiceMapAction::CloseMap => {
+                    self.service_map_open = false;
+                    self.focus_terminal_next_frame = true;
+                }
+                ServiceMapAction::SelectSession(sid) => {
+                    self.service_map_open = false;
+                    self.select_session(&sid);
+                }
+                ServiceMapAction::StartAllWorkspace(pid) => {
+                    self.start_workspace_all(&pid, false);
+                }
+                ServiceMapAction::StopAllWorkspace(pid) => {
+                    self.request_stop_workspace_all(&pid);
+                }
+                ServiceMapAction::StartDefinition(pid, def, inst) => {
+                    self.launch_definition(&pid, &def, &inst, false);
+                }
+                ServiceMapAction::OpenPort(port) => {
+                    let _ = open::that(format!("http://127.0.0.1:{port}"));
                 }
             }
         }
@@ -1997,7 +2193,7 @@ impl eframe::App for PortsApp {
 
         self.poll_tray_and_updater(ctx);
 
-        let palette = self.theme_mode.palette();
+        let palette = palette_with_terminal_scheme(self.theme_mode, self.terminal_color_scheme);
         let target_anim = motion_duration(&self.config.reduced_motion, DURATION_FAST);
         if (ctx.style().animation_time - target_anim).abs() > f32::EPSILON {
             ctx.style_mut(|s| s.animation_time = target_anim);
@@ -2136,6 +2332,8 @@ impl eframe::App for PortsApp {
                 external_listeners: &self.external_listeners,
                 conflicts: &self.cached_conflicts,
                 probe_results: &self.probe_results,
+                probe_history: &self.probe_history,
+                resource_history: &self.resource_history,
                 port_search_query: &mut self.port_search_query,
             };
             render_inspector(ctx, &mut iview)
@@ -2179,6 +2377,8 @@ impl eframe::App for PortsApp {
             let mut mstate = ModalState {
                 palette: &palette,
                 theme_mode: self.theme_mode,
+                terminal_color_scheme: self.terminal_color_scheme,
+                available_mono_fonts: &self.available_mono_fonts,
                 config: &mut self.config,
                 sessions: &mut self.sessions,
                 brand_textures: &mut self.brand_textures,
@@ -2220,7 +2420,22 @@ impl eframe::App for PortsApp {
                     self.profile_draft = Some(ProfileDraft::new_blank());
                 }
                 ModalCommand::SetTheme(mode) => self.set_theme_mode(ctx, mode),
+                ModalCommand::SetTerminalColorScheme(scheme) => {
+                    self.terminal_color_scheme = scheme;
+                    self.config.terminal_color_scheme = scheme.as_str().to_owned();
+                    save(&mut self.config);
+                    self.set_toast(format!("Terminal scheme: {}", scheme.label()));
+                }
+                ModalCommand::SetTerminalFontFamily(family) => {
+                    self.config.terminal_font_family = family.clone();
+                    install_fonts(ctx, &family);
+                    save(&mut self.config);
+                    self.set_toast(format!("Terminal font: {family}"));
+                }
                 ModalCommand::CycleTheme => self.set_theme_mode(ctx, self.theme_mode.next()),
+                ModalCommand::ToggleServiceMap => {
+                    self.service_map_open = !self.service_map_open;
+                }
                 ModalCommand::CreateAdhocDefault => {
                     let _ = self.create_adhoc_session(self.default_shell());
                 }

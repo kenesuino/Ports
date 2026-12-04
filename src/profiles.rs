@@ -86,6 +86,8 @@ pub struct TerminalProfile {
     pub distro: String,
     pub accent: String,
     pub expected_ports: Vec<u16>,
+    #[serde(default)]
+    pub auto_restart: bool,
 }
 
 impl Default for TerminalProfile {
@@ -100,6 +102,7 @@ impl Default for TerminalProfile {
             distro: String::new(),
             accent: ACCENTS[0].to_owned(),
             expected_ports: Vec::new(),
+            auto_restart: false,
         }
     }
 }
@@ -159,6 +162,11 @@ impl TerminalProfile {
             }
         }
 
+        let auto_restart = obj
+            .get("auto_restart")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
         Ok(Self {
             id,
             name,
@@ -169,6 +177,7 @@ impl TerminalProfile {
             distro,
             accent,
             expected_ports,
+            auto_restart,
         })
     }
 }

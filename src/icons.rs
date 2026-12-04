@@ -51,6 +51,8 @@ pub enum Icon {
     MoreHorizontal,
     Info,
     Download,
+    Network,
+    GitBranch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,6 +445,71 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 stroke,
             ));
         }
+        Icon::Network => {
+            // 3-node topology icon (left root connected to two right nodes)
+            painter.line_segment([pt(0.32, 0.50), pt(0.68, 0.28)], thin);
+            painter.line_segment([pt(0.32, 0.50), pt(0.68, 0.72)], thin);
+            painter.circle_stroke(pt(0.22, 0.50), r * 0.12, stroke);
+            painter.circle_stroke(pt(0.76, 0.26), r * 0.12, stroke);
+            painter.circle_stroke(pt(0.76, 0.74), r * 0.12, stroke);
+        }
+        Icon::GitBranch => {
+            painter.circle_stroke(pt(0.30, 0.24), r * 0.10, thin);
+            painter.circle_stroke(pt(0.30, 0.76), r * 0.10, thin);
+            painter.circle_stroke(pt(0.72, 0.36), r * 0.10, thin);
+            painter.line_segment([pt(0.30, 0.34), pt(0.30, 0.66)], thin);
+            painter.add(Shape::line(
+                vec![pt(0.72, 0.46), pt(0.72, 0.58), pt(0.30, 0.68)],
+                thin,
+            ));
+        }
+    }
+}
+
+/// Paint a crisp hardware-accelerated sparkline with translucent fill and end-dot.
+pub fn paint_sparkline(
+    painter: &egui::Painter,
+    rect: Rect,
+    values: &[f32],
+    stroke_color: Color32,
+    fill_color: Color32,
+) {
+    if values.len() < 2 || rect.width() < 6.0 || rect.height() < 4.0 {
+        return;
+    }
+    let min_v = values
+        .iter()
+        .copied()
+        .fold(f32::INFINITY, f32::min)
+        .min(0.0);
+    let max_v = values
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max)
+        .max(min_v + 1.0);
+    let span = (max_v - min_v).max(1e-3);
+    let pad_y = 2.0_f32;
+    let inner_h = (rect.height() - pad_y * 2.0).max(2.0);
+    let step_x = rect.width() / (values.len() - 1) as f32;
+
+    let mut pts = Vec::with_capacity(values.len());
+    for (i, &v) in values.iter().enumerate() {
+        let norm = ((v - min_v) / span).clamp(0.0, 1.0);
+        let x = rect.left() + (i as f32) * step_x;
+        let y = rect.bottom() - pad_y - norm * inner_h;
+        pts.push(Pos2::new(x, y));
+    }
+
+    if fill_color != Color32::TRANSPARENT {
+        let mut poly = Vec::with_capacity(pts.len() + 2);
+        poly.push(Pos2::new(rect.left(), rect.bottom()));
+        poly.extend_from_slice(&pts);
+        poly.push(Pos2::new(rect.right(), rect.bottom()));
+        painter.add(Shape::convex_polygon(poly, fill_color, Stroke::NONE));
+    }
+    painter.add(Shape::line(pts.clone(), Stroke::new(1.35_f32, stroke_color)));
+    if let Some(&last) = pts.last() {
+        painter.circle_filled(last, 2.2, stroke_color);
     }
 }
 

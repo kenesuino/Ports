@@ -9,7 +9,9 @@ use crate::icons::{
 use crate::process_control::kill_windows;
 use crate::profiles::{ACCENTS, TerminalProfile, WorkspaceProfile, new_id, parse_expected_ports_csv};
 use crate::session_manager::TerminalSession;
-use crate::theme::{SPACE_1, SPACE_2, SPACE_3, ThemeMode, ThemePalette, parse_hex_color};
+use crate::theme::{
+    SPACE_1, SPACE_2, SPACE_3, TerminalColorScheme, ThemeMode, ThemePalette, parse_hex_color,
+};
 use crate::ui::motion::{DURATION_STANDARD, motion_duration};
 use crate::ui::{
     PendingKill, PendingReview, PendingStopWorkspace, PendingWorkspaceReview, ProfileDraft,
@@ -26,6 +28,8 @@ use std::time::Duration;
 pub struct ModalState<'a> {
     pub palette: &'a ThemePalette,
     pub theme_mode: ThemeMode,
+    pub terminal_color_scheme: TerminalColorScheme,
+    pub available_mono_fonts: &'a [String],
     pub config: &'a mut Config,
     pub sessions: &'a mut Vec<TerminalSession>,
     pub brand_textures: &'a mut BrandTextures,
@@ -57,7 +61,10 @@ pub enum ModalCommand {
     OpenAbout,
     NewProfile,
     SetTheme(ThemeMode),
+    SetTerminalColorScheme(TerminalColorScheme),
+    SetTerminalFontFamily(String),
     CycleTheme,
+    ToggleServiceMap,
     CreateAdhocDefault,
     SplitNewDefault,
     PopOutActive,
@@ -194,6 +201,12 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                             "Toggle Ports Inspector".to_owned(),
                             "Ctrl+Shift+E",
                             ModalCommand::ToggleInspector,
+                        ),
+                        (
+                            Icon::Network,
+                            "Toggle Service Map (topology & live telemetry)".to_owned(),
+                            "Ctrl+Shift+M",
+                            ModalCommand::ToggleServiceMap,
                         ),
                         (
                             if state.theme_mode.is_dark() {
@@ -386,6 +399,7 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                             ("Ctrl+K", "Open Command Palette"),
                             ("Ctrl+Shift+B", "Toggle workspaces sidebar"),
                             ("Ctrl+Shift+E", "Toggle Ports Inspector"),
+                            ("Ctrl+Shift+M", "Toggle Service Map topology"),
                             ("Ctrl+= / Ctrl+-", "Increase / decrease terminal font size"),
                             ("Ctrl+/", "Toggle this shortcut sheet"),
                         ] {
@@ -500,6 +514,74 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                 });
 
                 ui.add_space(SPACE_2);
+                ui.label(
+                    RichText::new("TERMINAL COLOR SCHEME")
+                        .strong()
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(SPACE_1);
+                egui::Grid::new("term_scheme_grid")
+                    .num_columns(3)
+                    .spacing([SPACE_2, SPACE_2])
+                    .show(ui, |ui| {
+                        for (idx, scheme) in TerminalColorScheme::ALL.into_iter().enumerate() {
+                            let selected = state.terminal_color_scheme == scheme;
+                            let swatches = scheme.swatches(p);
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(128.0, 44.0), Sense::click());
+                            if ui.is_rect_visible(rect) {
+                                let fill = if selected {
+                                    p.accent_bg
+                                } else if resp.hovered() {
+                                    p.hover
+                                } else {
+                                    p.surface
+                                };
+                                let border = if selected {
+                                    p.accent
+                                } else if resp.hovered() {
+                                    p.text_muted
+                                } else {
+                                    p.border
+                                };
+                                ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(7),
+                                    Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, border),
+                                    StrokeKind::Inside,
+                                );
+                                for (i, sw) in swatches.into_iter().enumerate() {
+                                    let cx = rect.left() + 14.0 + (i as f32) * 13.0;
+                                    let cy = rect.top() + 14.0;
+                                    ui.painter().circle_filled(Pos2::new(cx, cy), 4.0, sw);
+                                }
+                                if selected {
+                                    let check_r = egui::Rect::from_min_size(
+                                        Pos2::new(rect.right() - 20.0, rect.top() + 8.0),
+                                        Vec2::splat(12.0),
+                                    );
+                                    paint_icon(ui.painter(), check_r, Icon::CheckCircle, p.accent);
+                                }
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 10.0, rect.bottom() - 13.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    scheme.label(),
+                                    FontId::proportional(11.5),
+                                    p.text,
+                                );
+                            }
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                cmds.push(ModalCommand::SetTerminalColorScheme(scheme));
+                            }
+                            if (idx + 1) % 3 == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+
+                ui.add_space(SPACE_2);
                 ui.separator();
                 ui.label(
                     RichText::new("TERMINAL & INSPECTOR")
@@ -510,6 +592,32 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                 ui.add_space(SPACE_1);
 
                 let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Terminal font family")
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    egui::ComboBox::from_id_salt("prefs_mono_font_combo")
+                        .selected_text(&state.config.terminal_font_family)
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for font_name in state.available_mono_fonts {
+                                if ui
+                                    .selectable_label(
+                                        state.config.terminal_font_family == *font_name,
+                                        font_name,
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(ModalCommand::SetTerminalFontFamily(
+                                        font_name.clone(),
+                                    ));
+                                }
+                            }
+                        });
+                });
+                ui.add_space(SPACE_1);
                 let mut font = state.config.terminal_font_size as i32;
                 if ui
                     .add(egui::Slider::new(&mut font, 9..=20).text("Terminal font size"))
@@ -1507,6 +1615,13 @@ pub fn render_modals(ctx: &egui::Context, state: &mut ModalState<'_>) -> Vec<Mod
                                                     .color(p.destructive),
                                             );
                                         }
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(96.0);
+                                            ui.checkbox(
+                                                &mut t.profile.auto_restart,
+                                                "Auto-restart on crash (Watchdog with safe backoff)",
+                                            );
+                                        });
 
                                         ui.horizontal(|ui| {
                                             ui.add_sized(

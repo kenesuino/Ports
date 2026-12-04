@@ -22,6 +22,19 @@ pub fn motion_duration(reduced_motion: &str, base: f32) -> f32 {
     }
 }
 
+/// Smooth breathing pulse alpha (`0.48..=1.0`) for live/waiting status dots.
+/// Returns a steady `1.0` when `reduced_motion == "on"`.
+pub fn pulse_alpha(ctx: &egui::Context, reduced_motion: &str, period_secs: f32) -> f32 {
+    if reduced_motion == "on" || period_secs <= 0.0 {
+        return 1.0;
+    }
+    let t = ctx.input(|i| i.time) as f32;
+    let phase = (t / period_secs) * std::f32::consts::TAU;
+    let wave = 0.5 + 0.5 * phase.sin();
+    ctx.request_repaint_after(std::time::Duration::from_millis(60));
+    0.48 + 0.52 * wave
+}
+
 /// Premultiplied-alpha linear interpolation between two `Color32` values.
 ///
 /// Treats `Color32::TRANSPARENT` cleanly by scaling the opaque endpoint's alpha

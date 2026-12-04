@@ -5,6 +5,7 @@ pub mod header;
 pub mod inspector;
 pub mod modals;
 pub mod motion;
+pub mod service_map;
 pub mod sidebar;
 pub mod status_bar;
 pub mod title_bar;
@@ -145,6 +146,8 @@ pub enum SidebarAction {
 pub enum HeaderAction {
     ToggleSidebar,
     ToggleInspector,
+    ToggleServiceMap,
+    CancelWatchdog(String),
     RestartSession(String),
     InterruptSession(String),
     ClearSession(String),
@@ -203,4 +206,13 @@ pub enum EmptyStateAction {
     NewWorkspace,
     StartWorkspace(String),
     OpenRepo,
+}
+
+pub enum ServiceMapAction {
+    CloseMap,
+    SelectSession(String),
+    StartAllWorkspace(String),
+    StopAllWorkspace(String),
+    StartDefinition(String, Box<TerminalProfile>, String),
+    OpenPort(u16),
 }

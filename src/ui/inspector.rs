@@ -1,13 +1,14 @@
 //! Smart Ports Inspector side panel with multi-field search, conflicts, copy, and probes.
 
 use crate::config_store::Config;
-use crate::http_probe::ProbeResult;
+use crate::http_probe::{ProbeHistory, ProbeResult};
 use crate::icons::{
     ButtonStyle, Icon, compact_action_button, danger_icon_button, icon_button, paint_icon,
-    segmented_control, status_pill,
+    paint_sparkline, segmented_control, status_pill,
 };
 use crate::port_monitor::{Listener, PortConflict, filter_noise, listener_matches_query};
 use crate::session_manager::TerminalSession;
+use crate::telemetry::ResourceHistory;
 use crate::theme::{SPACE_1, SPACE_2, ThemePalette};
 use crate::ui::motion::{
     DURATION_PANEL, DURATION_STANDARD, animated_accordion, color_lerp, motion_duration,
@@ -26,6 +27,8 @@ pub struct InspectorView<'a> {
     pub external_listeners: &'a [Listener],
     pub conflicts: &'a [PortConflict],
     pub probe_results: &'a HashMap<String, ProbeResult>,
+    pub probe_history: &'a HashMap<String, ProbeHistory>,
+    pub resource_history: &'a HashMap<String, ResourceHistory>,
     pub port_search_query: &'a mut String,
 }
 
@@ -356,6 +359,8 @@ fn render_inspector_contents(
                         let label = view.config.get_label(&scope, lst.port);
                         let probe_key = format!("m:{}:{}", s.id, lst.port);
                         let probe_res = view.probe_results.get(&probe_key);
+                        let probe_hist = view.probe_history.get(&probe_key);
+                        let res_hist = view.resource_history.get(&s.id);
                         render_listener_card(
                             ui,
                             p,
@@ -363,6 +368,8 @@ fn render_inspector_contents(
                             &scope,
                             label,
                             probe_res,
+                            probe_hist,
+                            res_hist,
                             &probe_key,
                             Some((&s.id, &s.name)),
                             s.protected_pids(),
@@ -479,6 +486,8 @@ fn render_inspector_contents(
                                 scope,
                                 label,
                                 probe_res,
+                                view.probe_history.get(&probe_key),
+                                None,
                                 &probe_key,
                                 None,
                                 HashSet::new(),
@@ -499,6 +508,8 @@ fn render_listener_card(
     scope: &str,
     label: &str,
     probe_res: Option<&ProbeResult>,
+    probe_hist: Option<&ProbeHistory>,
+    res_hist: Option<&ResourceHistory>,
     probe_key: &str,
     session_ref: Option<(&str, &str)>,
     protected_pids: HashSet<u32>,
@@ -682,6 +693,43 @@ fn render_listener_card(
             actions.extend(l1_right);
             actions.extend(l2_left);
             actions.extend(l2_right);
+
+            // Optional Line 3: compact inline telemetry (CPU/RAM + HTTP latency sparkline)
+            let has_probe_spark = probe_hist.is_some_and(|h| h.latency_series().len() >= 2);
+            let has_res = res_hist.is_some_and(|h| !h.is_empty());
+            if has_probe_spark || has_res {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if let Some(rh) = res_hist
+                        && !rh.is_empty()
+                    {
+                        let latest = rh.latest();
+                        ui.label(
+                            RichText::new(format!(
+                                "CPU {:.1}% · {:.0} MB",
+                                latest.cpu_percent, latest.memory_mb
+                            ))
+                            .monospace()
+                            .size(10.0)
+                            .color(palette.text_muted),
+                        );
+                    }
+                    if let Some(ph) = probe_hist {
+                        let series = ph.latency_series();
+                        if series.len() >= 2 {
+                            let (sr, _) =
+                                ui.allocate_exact_size(Vec2::new(64.0, 14.0), Sense::hover());
+                            paint_sparkline(
+                                ui.painter(),
+                                sr,
+                                &series,
+                                palette.listening,
+                                palette.listening.gamma_multiply(0.16),
+                            );
+                        }
+                    }
+                });
+            }
         });
 
     if is_managed {

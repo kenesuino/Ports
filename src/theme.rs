@@ -72,6 +72,216 @@ impl ThemeMode {
     }
 }
 
+/// Independent terminal color schemes decoupled from the UI Material chrome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalColorScheme {
+    #[default]
+    MatchUi,
+    TokyoNight,
+    CatppuccinMocha,
+    GruvboxDark,
+    RosePine,
+    OneLight,
+}
+
+impl TerminalColorScheme {
+    pub const ALL: [Self; 6] = [
+        Self::MatchUi,
+        Self::TokyoNight,
+        Self::CatppuccinMocha,
+        Self::GruvboxDark,
+        Self::RosePine,
+        Self::OneLight,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MatchUi => "match_ui",
+            Self::TokyoNight => "tokyo_night",
+            Self::CatppuccinMocha => "catppuccin_mocha",
+            Self::GruvboxDark => "gruvbox_dark",
+            Self::RosePine => "rose_pine",
+            Self::OneLight => "one_light",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Self {
+        match value.trim() {
+            "tokyo_night" => Self::TokyoNight,
+            "catppuccin_mocha" => Self::CatppuccinMocha,
+            "gruvbox_dark" => Self::GruvboxDark,
+            "rose_pine" => Self::RosePine,
+            "one_light" => Self::OneLight,
+            _ => Self::MatchUi,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MatchUi => "Match UI",
+            Self::TokyoNight => "Tokyo Night",
+            Self::CatppuccinMocha => "Catppuccin",
+            Self::GruvboxDark => "Gruvbox",
+            Self::RosePine => "Rosé Pine",
+            Self::OneLight => "One Light",
+        }
+    }
+
+    pub fn swatches(self, ui_palette: &ThemePalette) -> [Color32; 4] {
+        match self {
+            Self::MatchUi => [
+                ui_palette.terminal_bg,
+                ui_palette.terminal_fg,
+                ui_palette.ansi_16[2],
+                ui_palette.ansi_16[4],
+            ],
+            _ => {
+                let p = palette_with_terminal_scheme(ThemeMode::MaterialBlack, self);
+                [p.terminal_bg, p.terminal_fg, p.ansi_16[2], p.ansi_16[4]]
+            }
+        }
+    }
+}
+
+/// Build a `ThemePalette` combining the selected UI `ThemeMode` with an optional
+/// independent `TerminalColorScheme` override for the terminal canvas & ANSI 16 palette.
+pub fn palette_with_terminal_scheme(mode: ThemeMode, scheme: TerminalColorScheme) -> ThemePalette {
+    let mut p = mode.palette();
+    match scheme {
+        TerminalColorScheme::MatchUi => p,
+        TerminalColorScheme::TokyoNight => {
+            p.terminal_bg = Color32::from_rgb(0x1a, 0x1b, 0x26);
+            p.terminal_fg = Color32::from_rgb(0xc0, 0xca, 0xf5);
+            p.cursor_fill = Color32::from_rgb(0x7a, 0xa2, 0xf7);
+            p.selection_bg = Color32::from_rgb(0x28, 0x34, 0x57);
+            p.search_highlight = Color32::from_rgb(0x3d, 0x59, 0xa1);
+            p.ansi_16 = [
+                Color32::from_rgb(0x15, 0x16, 0x1e),
+                Color32::from_rgb(0xf7, 0x76, 0x8e),
+                Color32::from_rgb(0x9e, 0xce, 0x6a),
+                Color32::from_rgb(0xe0, 0xaf, 0x68),
+                Color32::from_rgb(0x7a, 0xa2, 0xf7),
+                Color32::from_rgb(0xbb, 0x9a, 0xf7),
+                Color32::from_rgb(0x7d, 0xcf, 0xff),
+                Color32::from_rgb(0xa9, 0xb1, 0xd6),
+                Color32::from_rgb(0x41, 0x48, 0x68),
+                Color32::from_rgb(0xf7, 0x76, 0x8e),
+                Color32::from_rgb(0x9e, 0xce, 0x6a),
+                Color32::from_rgb(0xe0, 0xaf, 0x68),
+                Color32::from_rgb(0x7a, 0xa2, 0xf7),
+                Color32::from_rgb(0xbb, 0x9a, 0xf7),
+                Color32::from_rgb(0x7d, 0xcf, 0xff),
+                Color32::from_rgb(0xc0, 0xca, 0xf5),
+            ];
+            p
+        }
+        TerminalColorScheme::CatppuccinMocha => {
+            p.terminal_bg = Color32::from_rgb(0x1e, 0x1e, 0x2e);
+            p.terminal_fg = Color32::from_rgb(0xcd, 0xd6, 0xf4);
+            p.cursor_fill = Color32::from_rgb(0xf5, 0xe0, 0xdc);
+            p.selection_bg = Color32::from_rgb(0x31, 0x32, 0x44);
+            p.search_highlight = Color32::from_rgb(0x58, 0x5b, 0x70);
+            p.ansi_16 = [
+                Color32::from_rgb(0x45, 0x47, 0x5a),
+                Color32::from_rgb(0xf3, 0x8b, 0xa8),
+                Color32::from_rgb(0xa6, 0xe3, 0xa1),
+                Color32::from_rgb(0xf9, 0xe2, 0xaf),
+                Color32::from_rgb(0x89, 0xb4, 0xfa),
+                Color32::from_rgb(0xf5, 0xc2, 0xe7),
+                Color32::from_rgb(0x94, 0xe2, 0xd5),
+                Color32::from_rgb(0xba, 0xc2, 0xde),
+                Color32::from_rgb(0x58, 0x5b, 0x70),
+                Color32::from_rgb(0xf3, 0x8b, 0xa8),
+                Color32::from_rgb(0xa6, 0xe3, 0xa1),
+                Color32::from_rgb(0xf9, 0xe2, 0xaf),
+                Color32::from_rgb(0x89, 0xb4, 0xfa),
+                Color32::from_rgb(0xf5, 0xc2, 0xe7),
+                Color32::from_rgb(0x94, 0xe2, 0xd5),
+                Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            ];
+            p
+        }
+        TerminalColorScheme::GruvboxDark => {
+            p.terminal_bg = Color32::from_rgb(0x1d, 0x20, 0x21);
+            p.terminal_fg = Color32::from_rgb(0xeb, 0xdb, 0xb2);
+            p.cursor_fill = Color32::from_rgb(0xfe, 0x80, 0x19);
+            p.selection_bg = Color32::from_rgb(0x3c, 0x38, 0x36);
+            p.search_highlight = Color32::from_rgb(0x50, 0x49, 0x45);
+            p.ansi_16 = [
+                Color32::from_rgb(0x28, 0x28, 0x28),
+                Color32::from_rgb(0xcc, 0x24, 0x1d),
+                Color32::from_rgb(0x98, 0x97, 0x1a),
+                Color32::from_rgb(0xd7, 0x99, 0x21),
+                Color32::from_rgb(0x45, 0x85, 0x88),
+                Color32::from_rgb(0xb1, 0x62, 0x86),
+                Color32::from_rgb(0x68, 0x9d, 0x6a),
+                Color32::from_rgb(0xa8, 0x99, 0x84),
+                Color32::from_rgb(0x92, 0x83, 0x74),
+                Color32::from_rgb(0xfb, 0x49, 0x34),
+                Color32::from_rgb(0xb8, 0xbb, 0x26),
+                Color32::from_rgb(0xfa, 0xbd, 0x2f),
+                Color32::from_rgb(0x83, 0xa5, 0x98),
+                Color32::from_rgb(0xd3, 0x86, 0x9b),
+                Color32::from_rgb(0x8e, 0xc0, 0x7c),
+                Color32::from_rgb(0xeb, 0xdb, 0xb2),
+            ];
+            p
+        }
+        TerminalColorScheme::RosePine => {
+            p.terminal_bg = Color32::from_rgb(0x19, 0x17, 0x24);
+            p.terminal_fg = Color32::from_rgb(0xe0, 0xde, 0xf4);
+            p.cursor_fill = Color32::from_rgb(0xeb, 0xbc, 0xba);
+            p.selection_bg = Color32::from_rgb(0x26, 0x23, 0x3a);
+            p.search_highlight = Color32::from_rgb(0x40, 0x3d, 0x52);
+            p.ansi_16 = [
+                Color32::from_rgb(0x26, 0x23, 0x3a),
+                Color32::from_rgb(0xeb, 0x6f, 0x92),
+                Color32::from_rgb(0x31, 0x74, 0x8f),
+                Color32::from_rgb(0xf6, 0xc1, 0x77),
+                Color32::from_rgb(0x9c, 0xcf, 0xd8),
+                Color32::from_rgb(0xc4, 0xa7, 0xe7),
+                Color32::from_rgb(0xeb, 0xbc, 0xba),
+                Color32::from_rgb(0xe0, 0xde, 0xf4),
+                Color32::from_rgb(0x6e, 0x6a, 0x86),
+                Color32::from_rgb(0xeb, 0x6f, 0x92),
+                Color32::from_rgb(0x31, 0x74, 0x8f),
+                Color32::from_rgb(0xf6, 0xc1, 0x77),
+                Color32::from_rgb(0x9c, 0xcf, 0xd8),
+                Color32::from_rgb(0xc4, 0xa7, 0xe7),
+                Color32::from_rgb(0xeb, 0xbc, 0xba),
+                Color32::from_rgb(0xe0, 0xde, 0xf4),
+            ];
+            p
+        }
+        TerminalColorScheme::OneLight => {
+            p.terminal_bg = Color32::from_rgb(0xfa, 0xfa, 0xfa);
+            p.terminal_fg = Color32::from_rgb(0x38, 0x3a, 0x42);
+            p.cursor_fill = Color32::from_rgb(0x40, 0x78, 0xf2);
+            p.selection_bg = Color32::from_rgb(0xe5, 0xe5, 0xe6);
+            p.search_highlight = Color32::from_rgb(0xd4, 0xe4, 0xfc);
+            p.ansi_16 = [
+                Color32::from_rgb(0x38, 0x3a, 0x42),
+                Color32::from_rgb(0xe4, 0x56, 0x49),
+                Color32::from_rgb(0x50, 0xa1, 0x4f),
+                Color32::from_rgb(0xc1, 0x84, 0x01),
+                Color32::from_rgb(0x40, 0x78, 0xf2),
+                Color32::from_rgb(0xa6, 0x26, 0xa4),
+                Color32::from_rgb(0x01, 0x84, 0xbc),
+                Color32::from_rgb(0xa0, 0xa1, 0xa7),
+                Color32::from_rgb(0x69, 0x6c, 0x77),
+                Color32::from_rgb(0xe4, 0x56, 0x49),
+                Color32::from_rgb(0x50, 0xa1, 0x4f),
+                Color32::from_rgb(0xc1, 0x84, 0x01),
+                Color32::from_rgb(0x40, 0x78, 0xf2),
+                Color32::from_rgb(0xa6, 0x26, 0xa4),
+                Color32::from_rgb(0x01, 0x84, 0xbc),
+                Color32::from_rgb(0x20, 0x22, 0x26),
+            ];
+            p
+        }
+    }
+}
+
 /// Complete semantic color palette for UI surfaces, status indicators, and terminal canvas.
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
@@ -282,8 +492,57 @@ pub fn parse_hex_color(hex: &str) -> Option<Color32> {
     Some(Color32::from_rgb(r, g, b))
 }
 
-/// Install Windows system UI and monospace fonts once at startup.
-pub fn install_fonts(ctx: &egui::Context) {
+const MONO_FONT_CATALOG: &[(&str, &[&str])] = &[
+    ("Cascadia Code", &["CascadiaCode.ttf", "CascadiaCodePL.ttf"]),
+    ("Cascadia Mono", &["CascadiaMono.ttf", "CascadiaMonoPL.ttf"]),
+    (
+        "JetBrains Mono",
+        &["JetBrainsMono-Regular.ttf", "JetBrainsMonoNerdFont-Regular.ttf"],
+    ),
+    ("Fira Code", &["FiraCode-Regular.ttf", "FiraCodeNerdFont-Regular.ttf"]),
+    ("Consolas", &["consola.ttf"]),
+    ("Lucida Console", &["lucon.ttf"]),
+];
+
+fn find_windows_font_file(filenames: &[&str]) -> Option<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(windir) = std::env::var_os("WINDIR") {
+        dirs.push(std::path::PathBuf::from(windir).join("Fonts"));
+    } else {
+        dirs.push(std::path::PathBuf::from(r"C:\Windows\Fonts"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(
+            std::path::PathBuf::from(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    for dir in dirs {
+        for file in filenames {
+            let candidate = dir.join(file);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Detect installed Windows monospace developer fonts for the Preferences picker.
+pub fn available_mono_fonts() -> Vec<String> {
+    let mut out = vec!["Default".to_owned()];
+    for (label, files) in MONO_FONT_CATALOG {
+        if find_windows_font_file(files).is_some() {
+            out.push((*label).to_owned());
+        }
+    }
+    out
+}
+
+/// Install Windows system UI and preferred monospace fonts.
+pub fn install_fonts(ctx: &egui::Context, preferred_mono: &str) {
     let mut fonts = FontDefinitions::default();
 
     let ui_candidates = [
@@ -302,21 +561,38 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
 
-    let mono_candidates = [
-        r"C:\Windows\Fonts\CascadiaMono.ttf",
-        r"C:\Windows\Fonts\consola.ttf",
-        r"C:\Windows\Fonts\lucon.ttf",
-    ];
-    for path in mono_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "windows_mono".to_owned(),
-                FontData::from_owned(bytes).into(),
-            );
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-                fam.insert(0, "windows_mono".to_owned());
+    let mut mono_loaded = false;
+    if preferred_mono != "Default"
+        && let Some((_, files)) = MONO_FONT_CATALOG
+            .iter()
+            .find(|(label, _)| label.eq_ignore_ascii_case(preferred_mono))
+        && let Some(path) = find_windows_font_file(files)
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        fonts.font_data.insert(
+            "windows_mono".to_owned(),
+            FontData::from_owned(bytes).into(),
+        );
+        if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+            fam.insert(0, "windows_mono".to_owned());
+        }
+        mono_loaded = true;
+    }
+
+    if !mono_loaded {
+        for (_, files) in MONO_FONT_CATALOG {
+            if let Some(path) = find_windows_font_file(files)
+                && let Ok(bytes) = std::fs::read(path)
+            {
+                fonts.font_data.insert(
+                    "windows_mono".to_owned(),
+                    FontData::from_owned(bytes).into(),
+                );
+                if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+                    fam.insert(0, "windows_mono".to_owned());
+                }
+                break;
             }
-            break;
         }
     }
     ctx.set_fonts(fonts);
@@ -424,6 +700,19 @@ mod tests {
         assert_eq!(ThemeMode::MaterialBlack.next(), ThemeMode::MaterialGray);
         assert_eq!(ThemeMode::MaterialGray.next(), ThemeMode::CrispLight);
         assert_eq!(ThemeMode::CrispLight.next(), ThemeMode::MaterialBlack);
+    }
+
+    #[test]
+    fn terminal_color_scheme_roundtrip_and_override() {
+        for scheme in TerminalColorScheme::ALL {
+            assert_eq!(TerminalColorScheme::from_str_lossy(scheme.as_str()), scheme);
+            let p = palette_with_terminal_scheme(ThemeMode::MaterialBlack, scheme);
+            assert!(
+                contrast_ratio(p.terminal_fg, p.terminal_bg) >= 4.5,
+                "{:?} terminal text contrast too low",
+                scheme
+            );
+        }
     }
 
     #[test]

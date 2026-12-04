@@ -163,6 +163,8 @@ pub struct Config {
     pub ports_inspector_width: i32,
     pub managed_ports_scope: String,
     pub theme_mode: String,
+    pub terminal_color_scheme: String,
+    pub terminal_font_family: String,
     pub auto_probe_managed: bool,
     pub max_split_panes: u8,
     pub close_to_tray: bool,
@@ -208,6 +210,8 @@ impl Default for Config {
             ports_inspector_width: 280,
             managed_ports_scope: "selected".to_owned(),
             theme_mode: "material_black".to_owned(),
+            terminal_color_scheme: "match_ui".to_owned(),
+            terminal_font_family: "Default".to_owned(),
             auto_probe_managed: false,
             max_split_panes: 4,
             close_to_tray: true,
@@ -551,6 +555,13 @@ fn try_load(path: &Path) -> Result<Config, String> {
     if let Some(val) = obj.get("auto_probe_managed").and_then(|v| v.as_bool()) {
         cfg.auto_probe_managed = val;
     }
+    if let Some(val) = obj.get("terminal_color_scheme").and_then(|v| v.as_str()) {
+        cfg.terminal_color_scheme =
+            crate::theme::TerminalColorScheme::from_str_lossy(val).as_str().to_owned();
+    }
+    if let Some(val) = obj.get("terminal_font_family").and_then(|v| v.as_str()) {
+        cfg.terminal_font_family = validate_text(val, 80)?;
+    }
     if let Some(val) = obj.get("close_to_tray").and_then(|v| v.as_bool()) {
         cfg.close_to_tray = val;
     }
@@ -610,6 +621,8 @@ struct SerializedConfig<'a> {
     ports_inspector_width: i32,
     managed_ports_scope: &'a str,
     theme_mode: &'a str,
+    terminal_color_scheme: &'a str,
+    terminal_font_family: &'a str,
     auto_probe_managed: bool,
     max_split_panes: u8,
     close_to_tray: bool,
@@ -662,6 +675,8 @@ pub fn save_to(config: &mut Config, path: &Path) -> bool {
         ports_inspector_width: config.ports_inspector_width,
         managed_ports_scope: &config.managed_ports_scope,
         theme_mode: &config.theme_mode,
+        terminal_color_scheme: &config.terminal_color_scheme,
+        terminal_font_family: &config.terminal_font_family,
         auto_probe_managed: config.auto_probe_managed,
         max_split_panes: config.max_split_panes.clamp(2, 4),
         close_to_tray: config.close_to_tray,
@@ -772,6 +787,8 @@ mod tests {
             ..Default::default()
         };
         cfg.theme_mode = "crisp_light".into();
+        cfg.terminal_color_scheme = "tokyo_night".into();
+        cfg.terminal_font_family = "Consolas".into();
         cfg.auto_probe_managed = true;
         cfg.left_sidebar_visible = false;
         cfg.max_split_panes = 3;
@@ -789,6 +806,8 @@ mod tests {
         assert_eq!(reloaded.loaded_workspace_ids, Some(vec![]));
         assert_eq!(reloaded.get_label("global", 3000), "API");
         assert_eq!(reloaded.theme_mode, "crisp_light");
+        assert_eq!(reloaded.terminal_color_scheme, "tokyo_night");
+        assert_eq!(reloaded.terminal_font_family, "Consolas");
         assert!(reloaded.auto_probe_managed);
         assert!(!reloaded.left_sidebar_visible);
         assert_eq!(reloaded.max_split_panes, 3);
@@ -813,6 +832,8 @@ mod tests {
         assert!(!reloaded.read_only);
         assert_eq!(reloaded.terminal_font_size, 14);
         assert_eq!(reloaded.theme_mode, "material_black");
+        assert_eq!(reloaded.terminal_color_scheme, "match_ui");
+        assert_eq!(reloaded.terminal_font_family, "Default");
         assert!(!reloaded.auto_probe_managed);
         assert!(reloaded.left_sidebar_visible);
         assert_eq!(reloaded.max_split_panes, 4);

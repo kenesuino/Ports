@@ -46,6 +46,11 @@ pub struct TerminalSession {
     pub distro: String,
     pub accent: String,
     pub expected_ports: Vec<u16>,
+    pub auto_restart: bool,
+    pub watchdog_next_restart: Option<Instant>,
+    pub watchdog_crash_times: Vec<Instant>,
+    pub watchdog_paused: bool,
+    pub user_stopped: bool,
     pub age: SessionAge,
     pub state: SessionState,
     pub current_cwd: String,
@@ -92,6 +97,11 @@ impl TerminalSession {
             distro: distro.into(),
             accent: ACCENTS[0].to_owned(),
             expected_ports: Vec::new(),
+            auto_restart: false,
+            watchdog_next_restart: None,
+            watchdog_crash_times: Vec::new(),
+            watchdog_paused: false,
+            user_stopped: false,
             age: SessionAge::new(),
             state: SessionState::Starting,
             current_cwd: String::new(),
@@ -286,6 +296,9 @@ impl TerminalSession {
             self.startup_pending = false;
             self.restart_pending = false;
             self.deadline = None;
+            if self.auto_restart && !self.user_stopped && !self.watchdog_paused {
+                self.schedule_watchdog();
+            }
             changed = true;
         }
 
@@ -445,7 +458,64 @@ impl TerminalSession {
         set
     }
 
+    pub fn schedule_watchdog(&mut self) {
+        let now = Instant::now();
+        self.watchdog_crash_times
+            .retain(|t| now.saturating_duration_since(*t) < Duration::from_secs(60));
+        self.watchdog_crash_times.push(now);
+        if self.watchdog_crash_times.len() > 5 {
+            self.watchdog_paused = true;
+            self.watchdog_next_restart = None;
+            return;
+        }
+        let backoff_secs = match self.watchdog_crash_times.len() {
+            1 => 2,
+            2 => 5,
+            _ => 10,
+        };
+        self.watchdog_next_restart = Some(now + Duration::from_secs(backoff_secs));
+    }
+
+    pub fn cancel_watchdog(&mut self) {
+        self.watchdog_next_restart = None;
+        self.watchdog_paused = true;
+    }
+
+    pub fn watchdog_countdown_secs(&self) -> Option<u64> {
+        let target = self.watchdog_next_restart?;
+        let now = Instant::now();
+        if target <= now {
+            Some(0)
+        } else {
+            Some(target.duration_since(now).as_secs().saturating_add(1))
+        }
+    }
+
+    /// If the watchdog countdown has elapsed, restart the PTY session cleanly.
+    pub fn tick_watchdog(&mut self) -> bool {
+        let Some(target) = self.watchdog_next_restart else {
+            return false;
+        };
+        if Instant::now() < target {
+            return false;
+        }
+        self.watchdog_next_restart = None;
+        self.user_stopped = false;
+        if let Ok(mut f) = self.exited_flag.lock() {
+            *f = false;
+        }
+        self.startup_pending = !self.startup_cmd.is_empty();
+        self.restart_pending = false;
+        self.prompt_seen = false;
+        self.age = SessionAge::new();
+        self.state = SessionState::Starting;
+        self.start(120, 30);
+        true
+    }
+
     pub fn close(&mut self) {
+        self.user_stopped = true;
+        self.watchdog_next_restart = None;
         self.age.stop();
         self.startup_pending = false;
         self.restart_pending = false;

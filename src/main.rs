@@ -17,6 +17,7 @@ mod session_manager;
 mod shell_protocol;
 mod startup;
 mod stream_buffer;
+mod telemetry;
 mod terminal_widget;
 mod theme;
 mod tray;

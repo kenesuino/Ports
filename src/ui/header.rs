@@ -28,6 +28,8 @@ pub struct HeaderView<'a> {
     pub split_session_ids: &'a [String],
     pub max_split_panes: usize,
     pub popped_out_ids: &'a HashSet<String>,
+    pub service_map_open: bool,
+    pub git_branch: Option<&'a str>,
 }
 
 pub fn render_header_and_tabs(ui: &mut egui::Ui, view: &HeaderView<'_>) -> Vec<HeaderAction> {
@@ -55,10 +57,10 @@ pub fn render_header_and_tabs(ui: &mut egui::Ui, view: &HeaderView<'_>) -> Vec<H
                 0.0
             };
             let session_btns_w: f32 = if view.active_session.is_some() {
-                // 5 compact 22px icon buttons (Split, PopOut, Interrupt, More, Close) + spacing + separator
-                148.0 + if !view.inspector_visible { 12.0 } else { 0.0 }
+                // Service Map button + 5 compact 22px icon buttons + spacing + separator
+                228.0 + if !view.inspector_visible { 12.0 } else { 0.0 }
             } else {
-                0.0
+                84.0
             };
             let right_w = (inspector_w + session_btns_w).min((total_w * 0.65).max(80.0));
             let left_w = (total_w - right_w - 8.0).max(40.0);
@@ -126,6 +128,18 @@ pub fn render_header_and_tabs(ui: &mut egui::Ui, view: &HeaderView<'_>) -> Vec<H
                                 .size(12.0)
                                 .color(p.text_muted),
                         );
+                        if let Some(branch) = view.git_branch
+                            && left_w >= 400.0
+                        {
+                            status_pill(
+                                ui,
+                                p.surface,
+                                p.text_secondary,
+                                p.border,
+                                Some(Icon::GitBranch),
+                                branch,
+                            );
+                        }
                         ui.label(RichText::new("/").size(12.0).color(p.text_disabled));
                     }
                     let cwd_show = if !s.current_cwd.is_empty() {
@@ -210,6 +224,16 @@ pub fn render_header_and_tabs(ui: &mut egui::Ui, view: &HeaderView<'_>) -> Vec<H
                         Some(Icon::Folder),
                         view.workspace_name,
                     );
+                    if let Some(branch) = view.git_branch {
+                        status_pill(
+                            ui,
+                            p.surface,
+                            p.text_secondary,
+                            p.border,
+                            Some(Icon::GitBranch),
+                            branch,
+                        );
+                    }
                     ui.label(
                         RichText::new("No active terminal")
                             .size(12.0)
@@ -244,6 +268,23 @@ pub fn render_header_and_tabs(ui: &mut egui::Ui, view: &HeaderView<'_>) -> Vec<H
                     {
                         actions.push(HeaderAction::ToggleInspector);
                     }
+                }
+
+                if action_button(
+                    ui,
+                    p,
+                    Icon::Network,
+                    "Map",
+                    if view.service_map_open {
+                        ButtonStyle::Primary
+                    } else {
+                        ButtonStyle::Secondary
+                    },
+                )
+                .on_hover_text("Toggle Service Map topology (Ctrl+Shift+M)")
+                .clicked()
+                {
+                    actions.push(HeaderAction::ToggleServiceMap);
                 }
 
                 if let Some(s) = view.active_session {
